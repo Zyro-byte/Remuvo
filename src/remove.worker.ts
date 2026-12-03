@@ -24,12 +24,9 @@ function report(message: string, progress?: number) {
 
 function progressMessage(event: { status?: string; file?: string; progress?: number }) {
   const name = event.file?.split("/").pop();
-  if (event.status === "progress" && typeof event.progress === "number") {
-    report(name ? `Downloading ${name}…` : "Downloading AI model…", event.progress);
-  } else if (event.status === "progress_total" && typeof event.progress === "number") {
+  // Only the aggregate event drives the bar; per-file events would make it jump backwards.
+  if (event.status === "progress_total" && typeof event.progress === "number") {
     report("Downloading BiRefNet Lite…", event.progress);
-  } else if (event.status === "done") {
-    report(name ? `Loaded ${name}` : "Model file loaded", 100);
   } else if (event.status === "initiate") {
     report(name ? `Preparing ${name}…` : "Preparing AI model…");
   }
@@ -62,15 +59,31 @@ async function loadWasmRuntime(): Promise<Runtime> {
   return { model, processor, device: "wasm" };
 }
 
-async function getRuntime(): Promise<Runtime> {
+// The WebGPU graph is fp16, so the adapter must support shader-f16.
+// Checking first avoids downloading a model that cannot run on this device.
+async function canUseWebGpu(): Promise<boolean> {
+  try {
+    const gpu = (self.navigator as unknown as {
+      gpu?: { requestAdapter(): Promise<{ features: { has(name: string): boolean } } | null> };
+    }).gpu;
+    const adapter = await gpu?.requestAdapter();
+    return Boolean(adapter?.features.has("shader-f16"));
+  } catch {
+    return false;
+  }
+}
+
+let webGpuDisabled = false;
+
+function getRuntime(): Promise<Runtime> {
   if (!runtimePromise) {
     runtimePromise = (async () => {
-      const hasWebGpu = "gpu" in self.navigator && Boolean((self.navigator as Navigator & { gpu?: unknown }).gpu);
-      if (hasWebGpu) {
+      if (!webGpuDisabled && (await canUseWebGpu())) {
         try {
           return await loadWebGpuRuntime();
         } catch (error) {
-          console.warn("WebGPU model failed; trying WASM.", error);
+          console.warn("WebGPU model failed to load; trying WASM.", error);
+          webGpuDisabled = true;
           report("WebGPU unavailable on this device. Switching to CPU mode…");
         }
       }
@@ -83,34 +96,52 @@ async function getRuntime(): Promise<Runtime> {
   return runtimePromise;
 }
 
+async function predictMask(runtime: Runtime, image: RawImage): Promise<Blob> {
+  const { pixel_values } = await runtime.processor(image);
+  let output: any;
+  try {
+    ({ output_image: output } = await runtime.model({ input_image: pixel_values }));
+    // Kept at model resolution: the page scales it once while compositing.
+    const mask = RawImage.fromTensor(output[0].sigmoid().mul(255).to("uint8"));
+    return (await mask.toBlob()) as Blob;
+  } finally {
+    pixel_values.dispose?.();
+    output?.dispose?.();
+  }
+}
+
 self.onmessage = async (event: MessageEvent<WorkerInput>) => {
   const { file } = event.data;
   try {
     report("Loading BiRefNet Lite…");
-    const runtime = await getRuntime();
-    const imageUrl = URL.createObjectURL(file);
+    let runtime = await getRuntime();
+    report("Preparing your image…");
+    const image = await RawImage.fromBlob(file);
+    report("Removing the background…");
+    let mask: Blob;
     try {
-      report("Preparing your image…");
-      const image = await RawImage.fromURL(imageUrl);
-      report("Removing the background…");
-      const { pixel_values } = await runtime.processor(image);
-      const { output_image } = await runtime.model({ input_image: pixel_values });
-      report("Refining the full-resolution mask…");
-      const mask = await RawImage.fromTensor(output_image[0].sigmoid().mul(255).to("uint8")).resize(image.width, image.height);
-      const maskBlob = await mask.toBlob();
-      self.postMessage({
-        type: "done",
-        mask: maskBlob,
-        width: image.width,
-        height: image.height,
-        device: runtime.device
-      } satisfies WorkerOutput);
-    } finally {
-      URL.revokeObjectURL(imageUrl);
+      mask = await predictMask(runtime, image);
+    } catch (error) {
+      if (runtime.device !== "webgpu") throw error;
+      // WebGPU can load successfully and still fail while running (e.g. out of GPU memory).
+      console.warn("WebGPU inference failed; trying WASM.", error);
+      webGpuDisabled = true;
+      runtimePromise = null;
+      await runtime.model.dispose?.().catch(() => {});
+      report("GPU processing failed. Switching to CPU mode…");
+      runtime = await getRuntime();
+      report("Removing the background on CPU…");
+      mask = await predictMask(runtime, image);
     }
+    self.postMessage({
+      type: "done",
+      mask,
+      width: image.width,
+      height: image.height,
+      device: runtime.device
+    } satisfies WorkerOutput);
   } catch (error) {
-    runtimePromise = null;
-    const message = error instanceof Error ? error.message : "Unknown inference error.";
+    const message = error instanceof Error ? error.message : String(error);
     self.postMessage({ type: "error", message: `Could not remove this background: ${message}` } satisfies WorkerOutput);
   }
 };

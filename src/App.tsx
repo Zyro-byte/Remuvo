@@ -27,6 +27,8 @@ export default function App() {
   const fileRef = useRef<File | null>(null);
   const sourceUrlRef = useRef("");
   const resultUrlRef = useRef("");
+  // Bumped on every new run, cancel or image change so late results are ignored.
+  const jobRef = useRef(0);
   const [file, setFile] = useState<File | null>(null);
   const [sourceUrl, setSourceUrl] = useState("");
   const [resultUrl, setResultUrl] = useState("");
@@ -38,7 +40,7 @@ export default function App() {
   const [device, setDevice] = useState<Device | null>(null);
   const [previewMode, setPreviewMode] = useState<"checker" | "light" | "dark">("checker");
 
-  useEffect(() => {
+  function startWorker() {
     const worker = new Worker(new URL("./remove.worker.ts", import.meta.url), { type: "module" });
     workerRef.current = worker;
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
@@ -47,23 +49,48 @@ export default function App() {
         setStatus(message.message);
         setProgress(typeof message.progress === "number" ? Math.max(0, Math.min(100, message.progress)) : 0);
       } else if (message.type === "error") {
-        setError(message.message);
-        setBusy(false);
-        setProgress(0);
-        setStatus("Processing stopped");
+        fail(message.message, "Processing stopped");
       } else {
-        void createExport(message);
+        void createExport(message, jobRef.current);
       }
     };
+    // A crashed worker (failed script load, out of memory) never sends a message.
+    worker.onerror = (event) => {
+      event.preventDefault();
+      restartWorker();
+      fail("The AI engine stopped unexpectedly. Please try again, or use a smaller image.", "Processing stopped");
+    };
+  }
+
+  function restartWorker() {
+    workerRef.current?.terminate();
+    startWorker();
+  }
+
+  function fail(message: string, nextStatus: string) {
+    setError(message);
+    setBusy(false);
+    setProgress(0);
+    setStatus(nextStatus);
+  }
+
+  useEffect(() => {
+    startWorker();
+    // Stop the browser from opening a file dropped outside the drop area.
+    const blockDrop = (event: DragEvent) => event.preventDefault();
+    window.addEventListener("dragover", blockDrop);
+    window.addEventListener("drop", blockDrop);
     return () => {
-      worker.terminate();
+      window.removeEventListener("dragover", blockDrop);
+      window.removeEventListener("drop", blockDrop);
+      workerRef.current?.terminate();
       workerRef.current = null;
       if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
       if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
     };
   }, []);
 
-  async function createExport(message: Extract<WorkerMessage, { type: "done" }>) {
+  async function createExport(message: Extract<WorkerMessage, { type: "done" }>, job: number) {
     const currentFile = fileRef.current;
     if (!currentFile) {
       setBusy(false);
@@ -88,11 +115,13 @@ export default function App() {
       maskCanvas.height = original.height;
       const maskContext = maskCanvas.getContext("2d", { willReadFrequently: true });
       if (!maskContext) throw new Error("Your browser could not create a mask canvas.");
+      maskContext.imageSmoothingQuality = "high";
       maskContext.drawImage(mask, 0, 0, original.width, original.height);
       const maskData = maskContext.getImageData(0, 0, original.width, original.height).data;
 
       for (let index = 0; index < imageData.data.length; index += 4) {
-        imageData.data[index + 3] = maskData[index];
+        // Multiply so pixels that were already transparent stay transparent.
+        imageData.data[index + 3] = Math.round((imageData.data[index + 3] * maskData[index]) / 255);
       }
       context.putImageData(imageData, 0, 0);
       original.close();
@@ -101,6 +130,7 @@ export default function App() {
       const blob = await new Promise<Blob>((resolve, reject) => {
         canvas.toBlob((value) => value ? resolve(value) : reject(new Error("PNG export failed.")), "image/png");
       });
+      if (job !== jobRef.current) return;
       if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
       const nextUrl = URL.createObjectURL(blob);
       resultUrlRef.current = nextUrl;
@@ -110,10 +140,8 @@ export default function App() {
       setProgress(100);
       setBusy(false);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not create the transparent PNG.");
-      setBusy(false);
-      setProgress(0);
-      setStatus("Export failed");
+      if (job !== jobRef.current) return;
+      fail(cause instanceof Error ? cause.message : "Could not create the transparent PNG.", "Export failed");
     }
   }
 
@@ -123,6 +151,7 @@ export default function App() {
       setError("Choose a PNG, JPG or WebP image.");
       return;
     }
+    jobRef.current += 1;
     setError("");
     setDevice(null);
     setProgress(0);
@@ -140,6 +169,7 @@ export default function App() {
 
   async function processImage() {
     if (!file || !workerRef.current || busy) return;
+    const job = ++jobRef.current;
     setError("");
     setBusy(true);
     setProgress(0);
@@ -148,18 +178,28 @@ export default function App() {
       const bitmap = await createImageBitmap(file);
       const pixels = bitmap.width * bitmap.height;
       bitmap.close();
+      if (job !== jobRef.current) return;
       if (pixels > MAX_PIXELS) {
         throw new Error("This image is very large. Please use an image under 40 megapixels for reliable browser memory usage.");
       }
       workerRef.current.postMessage({ file });
       setStatus("Starting BiRefNet Lite…");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not read this image.");
-      setBusy(false);
+      if (job !== jobRef.current) return;
+      fail(cause instanceof Error ? cause.message : "Could not read this image.", "Processing stopped");
     }
   }
 
+  function cancelProcessing() {
+    jobRef.current += 1;
+    restartWorker();
+    setBusy(false);
+    setProgress(0);
+    setStatus("Cancelled");
+  }
+
   function clearImage() {
+    jobRef.current += 1;
     if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
     if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
     sourceUrlRef.current = "";
@@ -210,7 +250,13 @@ export default function App() {
           </div>
         </section>
 
-        <section className="editor-card" aria-label="Background remover">
+        <section
+          className="editor-card"
+          aria-label="Background remover"
+          onDragOver={(event) => { event.preventDefault(); if (!busy) setDragging(true); }}
+          onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
+          onDrop={(event) => { event.preventDefault(); setDragging(false); if (!busy) chooseFile(event.dataTransfer.files[0]); }}
+        >
           <div className="editor-topline">
             <div className="editor-title"><span className="editor-status-dot" /> IMAGE WORKSPACE</div>
             <div className="engine-label">B I R E F N E T <span>·</span> LITE</div>
@@ -221,9 +267,6 @@ export default function App() {
               type="button"
               className={`dropzone ${dragging ? "dragging" : ""}`}
               onClick={() => inputRef.current?.click()}
-              onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={(event) => { event.preventDefault(); setDragging(false); chooseFile(event.dataTransfer.files[0]); }}
             >
               <span className="upload-orbit"><Icon name="upload" /></span>
               <strong>Drop your image here</strong>
@@ -250,7 +293,9 @@ export default function App() {
           <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(event) => { chooseFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
 
           <div className="editor-actions">
-            {file && <button className="button-quiet" type="button" onClick={clearImage} disabled={busy}><Icon name="refresh" /> Change image</button>}
+            {file && (busy
+              ? <button className="button-quiet" type="button" onClick={cancelProcessing}>Cancel</button>
+              : <button className="button-quiet" type="button" onClick={clearImage}><Icon name="refresh" /> Change image</button>)}
             {!file ? (
               <button className="button-primary" type="button" onClick={() => inputRef.current?.click()}><Icon name="upload" /> Choose an image</button>
             ) : resultUrl ? (
