@@ -194,7 +194,7 @@ export default function App() {
           <span className="wordmark-icon"><span /></span>
           <span>remove<span className="wordmark-period">.</span></span>
         </a>
-        <div className="header-center"><span className="live-dot" /> FREE FOREVER · OPEN SOURCE</div>
+        <div className="header-center"><span className="live-dot" /> FREE · OPEN SOURCE</div>
         <a className="github-link" href="https://github.com/Zyro-byte/Remove" target="_blank" rel="noreferrer"><Icon name="github" /> <span>Source code</span></a>
       </header>
 
@@ -282,7 +282,7 @@ export default function App() {
 
         <section className="trust-row">
           <div><Icon name="shield" /><span><strong>Your images stay yours</strong><small>Processing happens locally in your browser.</small></span></div>
-          <div><Icon name="sparkles" /><span><strong>No artificial limits</strong><small>No watermark or paid export resolution.</small></span></div>
+          <div><Icon name="sparkles" /><span><strong>No export paywall</strong><small>No watermark or paid export resolution.</small></span></div>
           <div><Icon name="github" /><span><strong>Open source</strong><small>Inspect, fork and self-host the project.</small></span></div>
         </section>
 
