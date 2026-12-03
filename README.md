@@ -1,43 +1,50 @@
 # Remove
 
-A free, open-source, browser-first background remover. Images are processed locally in a Web Worker; there is no image-upload API, account, watermark, or export-resolution paywall.
+A free, open-source background remover inspired by the simplicity of remove.bg. AI inference runs locally in the visitor's browser: photos are not uploaded to an image-processing server.
 
-## Current status
+## What is implemented
 
-Early MVP scaffold. The first implementation uses **BiRefNet Lite ONNX** through Transformers.js. It tries WebGPU first and falls back to WASM. The original image dimensions are preserved when exporting the transparent PNG. This is not yet a claim of remove.bg-equivalent edge quality: mask refinement, large-image testing, mobile testing, and performance benchmarking remain to be done.
+- React, Vite and TypeScript interface.
+- BiRefNet Lite inference in a dedicated Web Worker.
+- WebGPU-first inference using an ONNX graph adapted for browser WebGPU.
+- WASM/CPU fallback for browsers without working WebGPU.
+- Original-resolution transparent PNG export.
+- Drag-and-drop and file picker.
+- Local preview and download; no account or watermark.
+- Vercel static deployment configuration.
 
-## Stack
+## AI model
 
-- Vite + React + TypeScript
-- [Transformers.js](https://huggingface.co/docs/transformers.js)
-- [BiRefNet Lite ONNX](https://huggingface.co/onnx-community/BiRefNet_lite-ONNX) (MIT model card)
-- Web Worker for inference so the interface remains responsive
-- WebGPU where supported, WASM fallback
+The preferred WebGPU model is [wonfy/BiRefNet_lite-ONNX-webgpu](https://huggingface.co/wonfy/BiRefNet_lite-ONNX-webgpu). It uses the BiRefNet Lite weights in a graph adapted for browser WebGPU. Its FP16 model file is approximately 123 MB. The code loads it with Transformers.js using the model card's documented model_file_name configuration.
 
-The model weights are downloaded from Hugging Face on first use and cached by the browser/runtime where supported. The model is roughly 224 MB, so first load can take a while and uses the user's data. Model hosting can be self-hosted by changing the model configuration; do not commit model weights to this repository.
+The fallback is [onnx-community/BiRefNet_lite-ONNX](https://huggingface.co/onnx-community/BiRefNet_lite-ONNX), which runs through ONNX Runtime Web's WASM backend. CPU inference can be substantially slower and use more memory.
+
+Model files are downloaded on first use and cached by the browser/runtime where supported. The first visit therefore requires a significant download. Model weights are not committed to this repository.
 
 ## Run locally
 
-```bash
+~~~bash
 npm install
 npm run dev
-```
+~~~
 
-## Build
+## Production build
 
-```bash
+~~~bash
 npm run build
 npm run preview
-```
+~~~
 
-## Deploy
+## Deploy to Vercel
 
-Import this repository into Vercel. The app is a static Vite site; no server functions or secrets are required. The same build can be hosted on any static host.
+Import this repository into Vercel. The included vercel.json builds the Vite app and serves the dist directory as a static site. There is intentionally no image-processing API or server-side model: inference runs on the visitor's device, which avoids per-image server costs and keeps uploaded photos private.
 
-## Privacy
+The same static build can be hosted on other static hosting providers.
 
-The selected image is read by the browser and passed to a local inference worker. The app does not upload image pixels to a backend. The model files are fetched from the configured model host.
+## Performance and limits
 
-## License
+The model predicts a 1024 × 1024 mask. The app scales that mask to the source image's original dimensions before compositing it into a PNG, so the exported file keeps the source dimensions (including Full HD). Upscaling the mask does not invent detail that was not present in the model output. Browser memory varies by device; the current UI rejects images above 40 megapixels to reduce the risk of tab crashes. WebGPU availability and performance vary by browser, operating system and GPU.
 
-The application code is intended to be released under the MIT License. BiRefNet Lite weights have their own model licence and attribution; see the linked model card before redistributing weights or a modified model package.
+## Licensing
+
+The application code is MIT licensed. The BiRefNet Lite model cards identify the model as MIT licensed; the WebGPU graph adaptation also states that it retains the original weights and MIT licensing. Review the model repositories and their notices before redistributing model files or using the project commercially. The model's training-data terms are separate from the model-code licence.
