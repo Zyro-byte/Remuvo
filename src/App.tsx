@@ -229,6 +229,8 @@ export default function App() {
     <div className="app-shell">
       <div className="ambient ambient-one" />
       <div className="ambient ambient-two" />
+      <div className="corner corner-tl" aria-hidden="true" />
+      <div className="corner corner-br" aria-hidden="true" />
       <header className="site-header">
         <a className="wordmark" href="/" aria-label="Remove home">
           <span className="wordmark-icon"><span /></span>
@@ -239,6 +241,7 @@ export default function App() {
       </header>
 
       <main className="page-content">
+        <div className={file ? "stage" : "stage split"}>
         <section className="intro">
           <div className="eyebrow"><span className="eyebrow-line" /> PRIVATE AI · RUNS IN YOUR BROWSER</div>
           <h1>Keep what matters.<br /><span>Remove the rest.</span></h1>
@@ -324,6 +327,8 @@ export default function App() {
           {busy && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}
           {error && <div className="error-message" role="alert">{error}</div>}
         </section>
+
+        </div>
 
         <section className="trust-row">
           <div><Icon name="shield" /><span><strong>Your images stay yours</strong><small>Processing happens locally in your browser.</small></span></div>
