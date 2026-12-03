@@ -6,11 +6,7 @@ const WEBGPU_MODEL_ID = "wonfy/BiRefNet_lite-ONNX-webgpu";
 const WASM_MODEL_ID = "onnx-community/BiRefNet_lite-ONNX";
 
 type Device = "webgpu" | "wasm";
-type Runtime = {
-  model: Awaited<ReturnType<typeof AutoModel.from_pretrained>>;
-  processor: Awaited<ReturnType<typeof AutoProcessor.from_pretrained>>;
-  device: Device;
-};
+type Runtime = { model: any; processor: any; device: Device };
 type WorkerInput = { file: File };
 type WorkerOutput =
   | { type: "status"; message: string; progress?: number }
@@ -19,9 +15,8 @@ type WorkerOutput =
 
 let runtimePromise: Promise<Runtime> | null = null;
 
-env.allowLocalModels = false;
 env.useBrowserCache = true;
-env.backends.onnx.wasm.numThreads = Math.max(1, Math.min(4, (self.navigator.hardwareConcurrency || 2) - 1));
+env.useWasmCache = true;
 
 function report(message: string, progress?: number) {
   self.postMessage({ type: "status", message, progress } satisfies WorkerOutput);
@@ -31,6 +26,8 @@ function progressMessage(event: { status?: string; file?: string; progress?: num
   const name = event.file?.split("/").pop();
   if (event.status === "progress" && typeof event.progress === "number") {
     report(name ? `Downloading ${name}…` : "Downloading AI model…", event.progress);
+  } else if (event.status === "progress_total" && typeof event.progress === "number") {
+    report("Downloading BiRefNet Lite…", event.progress);
   } else if (event.status === "done") {
     report(name ? `Loaded ${name}` : "Model file loaded", 100);
   } else if (event.status === "initiate") {
