@@ -10,6 +10,7 @@ A free, open-source background remover inspired by the simplicity of remove.bg. 
 - WASM/CPU fallback for browsers without working WebGPU.
 - Original-resolution transparent PNG export.
 - Drag-and-drop and file picker.
+- PNG, JPEG, WebP, GIF (first frame), BMP, AVIF, SVG and ICO input; HEIC and TIFF where the browser can decode them (such as Safari).
 - Local preview and download; no account or watermark.
 - Vercel static deployment configuration.
 

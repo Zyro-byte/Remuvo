@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ACCEPT, loadImage } from "./loadImage";
 
 type Device = "webgpu" | "wasm";
 type WorkerMessage =
@@ -142,13 +143,18 @@ export default function App() {
     }
   }
 
-  function chooseFile(nextFile?: File) {
-    if (!nextFile) return;
-    if (!["image/png", "image/jpeg", "image/webp"].includes(nextFile.type)) {
-      setError("Choose a PNG, JPG or WebP image.");
+  async function chooseFile(picked?: File) {
+    if (!picked) return;
+    const job = ++jobRef.current;
+    setError("");
+    let nextFile: File;
+    try {
+      nextFile = await loadImage(picked, MAX_PIXELS);
+    } catch (cause) {
+      if (job === jobRef.current) setError(cause instanceof Error ? cause.message : "Could not read this image.");
       return;
     }
-    jobRef.current += 1;
+    if (job !== jobRef.current) return;
     setError("");
     setDevice(null);
     setProgress(0);
@@ -249,7 +255,7 @@ export default function App() {
         >
           <header className="card-header">
             <h2>{file ? "Your image." : "Add an image."}</h2>
-            <p>{file ? "Processed on this device." : "PNG, JPG or WebP, up to 40 megapixels."}</p>
+            <p>{file ? "Processed on this device." : "Most image formats, up to 40 megapixels."}</p>
           </header>
 
           {!file ? (
@@ -279,7 +285,7 @@ export default function App() {
             </div>
           )}
 
-          <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(event) => { chooseFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
+          <input ref={inputRef} type="file" accept={ACCEPT} hidden onChange={(event) => { chooseFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
 
           <div className="editor-actions">
             {file && (busy
