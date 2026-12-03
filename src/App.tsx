@@ -1,180 +1,296 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
+type Device = "webgpu" | "wasm";
 type WorkerMessage =
-  | { type: "status"; message: string }
+  | { type: "status"; message: string; progress?: number }
   | { type: "error"; message: string }
-  | { type: "done"; mask: Blob; width: number; height: number; device: "webgpu" | "wasm" };
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device };
+
+const MAX_PIXELS = 40_000_000;
+
+function Icon({ name }: { name: "upload" | "sparkles" | "download" | "refresh" | "shield" | "image" | "github" }) {
+  const paths: Record<string, ReactNode> = {
+    upload: <><path d="M12 16V4" /><path d="m7 9 5-5 5 5" /><path d="M4 20h16" /></>,
+    sparkles: <><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /><path d="m19 14 .9 2.1L22 17l-2.1.9L19 20l-.9-2.1L16 17l2.1-.9L19 14Z" /></>,
+    download: <><path d="M12 4v11" /><path d="m7 10 5 5 5-5" /><path d="M4 20h16" /></>,
+    refresh: <><path d="M20 7v5h-5" /><path d="M4 17v-5h5" /><path d="M5.6 9a7 7 0 0 1 11.6-2L20 12M4 12l2.8 5a7 7 0 0 0 11.6-2" /></>,
+    shield: <><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z" /><path d="m9 12 2 2 4-4" /></>,
+    image: <><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></>,
+    github: <><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 6v-3.9a3.4 3.4 0 0 0-.9-2.7c3-.3 6.1-1.5 6.1-6.7a5.2 5.2 0 0 0-1.4-3.6 4.8 4.8 0 0 0-.1-3.6S17.5.8 15 2.7a13 13 0 0 0-7 0C5.5.8 4.3 1.5 4.3 1.5a4.8 4.8 0 0 0-.1 3.6 5.2 5.2 0 0 0-1.4 3.6c0 5.2 3.1 6.4 6.1 6.7A3.4 3.4 0 0 0 8 18v4" /></>
+  };
+  return <svg viewBox="0 0 24 24" aria-hidden="true" className="icon" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
+}
 
 export default function App() {
   const workerRef = useRef<Worker | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<File | null>(null);
+  const sourceUrlRef = useRef("");
+  const resultUrlRef = useRef("");
   const [file, setFile] = useState<File | null>(null);
   const [sourceUrl, setSourceUrl] = useState("");
   const [resultUrl, setResultUrl] = useState("");
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState("Your images stay on your device.");
+  const [dragging, setDragging] = useState(false);
+  const [status, setStatus] = useState("Ready when you are");
+  const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
-  const [device, setDevice] = useState<"webgpu" | "wasm" | null>(null);
+  const [device, setDevice] = useState<Device | null>(null);
+  const [previewMode, setPreviewMode] = useState<"checker" | "light" | "dark">("checker");
 
   useEffect(() => {
     const worker = new Worker(new URL("./remove.worker.ts", import.meta.url), { type: "module" });
     workerRef.current = worker;
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
       const message = event.data;
-      if (message.type === "status") setStatus(message.message);
-      if (message.type === "error") {
+      if (message.type === "status") {
+        setStatus(message.message);
+        setProgress(typeof message.progress === "number" ? Math.max(0, Math.min(100, message.progress)) : 0);
+      } else if (message.type === "error") {
         setError(message.message);
         setBusy(false);
-        setStatus("Could not process this image.");
-      }
-      if (message.type === "done") {
-        const original = new Image();
-        const maskImage = new Image();
-        const maskUrl = URL.createObjectURL(message.mask);
-        original.onload = () => {
-          maskImage.onload = () => {
-            const canvas = document.createElement("canvas");
-            canvas.width = message.width;
-            canvas.height = message.height;
-            const context = canvas.getContext("2d", { willReadFrequently: true });
-            if (!context) {
-              setError("Your browser could not create an image canvas.");
-              setBusy(false);
-              URL.revokeObjectURL(maskUrl);
-              return;
-            }
-            context.drawImage(original, 0, 0, message.width, message.height);
-            const pixels = context.getImageData(0, 0, message.width, message.height);
-            const maskCanvas = document.createElement("canvas");
-            maskCanvas.width = message.width;
-            maskCanvas.height = message.height;
-            const maskContext = maskCanvas.getContext("2d", { willReadFrequently: true });
-            if (!maskContext) return;
-            maskContext.drawImage(maskImage, 0, 0, message.width, message.height);
-            const maskPixels = maskContext.getImageData(0, 0, message.width, message.height).data;
-            for (let i = 0; i < pixels.data.length; i += 4) {
-              pixels.data[i + 3] = maskPixels[i];
-            }
-            context.putImageData(pixels, 0, 0);
-            canvas.toBlob((blob) => {
-              if (blob) {
-                setResultUrl((previous) => {
-                  if (previous) URL.revokeObjectURL(previous);
-                  return URL.createObjectURL(blob);
-                });
-                setDevice(message.device);
-                setStatus(`Done · ${message.width} × ${message.height} · ${message.device.toUpperCase()}`);
-              } else {
-                setError("PNG export failed.");
-              }
-              setBusy(false);
-              URL.revokeObjectURL(maskUrl);
-            }, "image/png");
-          };
-          maskImage.src = maskUrl;
-        };
-        original.src = sourceUrl;
+        setProgress(0);
+        setStatus("Processing stopped");
+      } else {
+        void createExport(message);
       }
     };
     return () => {
       worker.terminate();
       workerRef.current = null;
+      if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
+      if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
     };
-  }, [sourceUrl]);
+  }, []);
 
-  useEffect(() => () => {
-    if (sourceUrl) URL.revokeObjectURL(sourceUrl);
-    if (resultUrl) URL.revokeObjectURL(resultUrl);
-  }, [sourceUrl, resultUrl]);
+  async function createExport(message: Extract<WorkerMessage, { type: "done" }>) {
+    const currentFile = fileRef.current;
+    if (!currentFile) {
+      setBusy(false);
+      return;
+    }
+    try {
+      setStatus("Building your transparent PNG…");
+      const [original, mask] = await Promise.all([
+        createImageBitmap(currentFile),
+        createImageBitmap(message.mask)
+      ]);
+      const canvas = document.createElement("canvas");
+      canvas.width = original.width;
+      canvas.height = original.height;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      if (!context) throw new Error("Your browser could not create an image canvas.");
+      context.drawImage(original, 0, 0);
+      const imageData = context.getImageData(0, 0, original.width, original.height);
+
+      const maskCanvas = document.createElement("canvas");
+      maskCanvas.width = original.width;
+      maskCanvas.height = original.height;
+      const maskContext = maskCanvas.getContext("2d", { willReadFrequently: true });
+      if (!maskContext) throw new Error("Your browser could not create a mask canvas.");
+      maskContext.drawImage(mask, 0, 0, original.width, original.height);
+      const maskData = maskContext.getImageData(0, 0, original.width, original.height).data;
+
+      for (let index = 0; index < imageData.data.length; index += 4) {
+        imageData.data[index + 3] = maskData[index];
+      }
+      context.putImageData(imageData, 0, 0);
+      original.close();
+      mask.close();
+
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((value) => value ? resolve(value) : reject(new Error("PNG export failed.")), "image/png");
+      });
+      if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
+      const nextUrl = URL.createObjectURL(blob);
+      resultUrlRef.current = nextUrl;
+      setResultUrl(nextUrl);
+      setDevice(message.device);
+      setStatus(`Done · ${message.width.toLocaleString()} × ${message.height.toLocaleString()}`);
+      setProgress(100);
+      setBusy(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not create the transparent PNG.");
+      setBusy(false);
+      setProgress(0);
+      setStatus("Export failed");
+    }
+  }
 
   function chooseFile(nextFile?: File) {
     if (!nextFile) return;
-    if (!nextFile.type.startsWith("image/")) {
-      setError("Please choose an image file.");
+    if (!["image/png", "image/jpeg", "image/webp"].includes(nextFile.type)) {
+      setError("Choose a PNG, JPG or WebP image.");
       return;
     }
     setError("");
-    setResultUrl("");
     setDevice(null);
+    setProgress(0);
+    setResultUrl("");
+    if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
+    resultUrlRef.current = "";
+    if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
+    const nextUrl = URL.createObjectURL(nextFile);
+    sourceUrlRef.current = nextUrl;
+    fileRef.current = nextFile;
     setFile(nextFile);
-    setSourceUrl(URL.createObjectURL(nextFile));
-    setStatus("Image ready. Remove its background when you're ready.");
+    setSourceUrl(nextUrl);
+    setStatus("Image ready · original resolution will be preserved");
   }
 
-  function processImage() {
+  async function processImage() {
     if (!file || !workerRef.current || busy) return;
     setError("");
     setBusy(true);
-    setStatus("Starting…");
-    workerRef.current.postMessage({ file });
+    setProgress(0);
+    setStatus("Checking image dimensions…");
+    try {
+      const bitmap = await createImageBitmap(file);
+      const pixels = bitmap.width * bitmap.height;
+      bitmap.close();
+      if (pixels > MAX_PIXELS) {
+        throw new Error("This image is very large. Please use an image under 40 megapixels for reliable browser memory usage.");
+      }
+      workerRef.current.postMessage({ file });
+      setStatus("Starting BiRefNet Lite…");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not read this image.");
+      setBusy(false);
+    }
+  }
+
+  function clearImage() {
+    if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
+    if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
+    sourceUrlRef.current = "";
+    resultUrlRef.current = "";
+    fileRef.current = null;
+    setFile(null);
+    setSourceUrl("");
+    setResultUrl("");
+    setError("");
+    setDevice(null);
+    setBusy(false);
+    setProgress(0);
+    setStatus("Ready when you are");
   }
 
   function download() {
-    if (!resultUrl) return;
-    const link = document.createElement("a");
-    link.href = resultUrl;
-    link.download = `${file?.name.replace(/\.[^.]+$/, "") ?? "image"}-no-background.png`;
-    link.click();
+    if (!resultUrl || !file) return;
+    const anchor = document.createElement("a");
+    anchor.href = resultUrl;
+    anchor.download = `${file.name.replace(/\.[^.]+$/, "")}-transparent.png`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
   }
 
   return (
-    <main className="shell">
-      <header className="topbar">
-        <a className="brand" href="/" aria-label="Remove home"><span className="brand-mark">r</span> remove</a>
-        <span className="privacy"><span /> 100% on-device processing</span>
-        <a className="github" href="https://github.com/Zyro-byte/Remove" target="_blank" rel="noreferrer">GitHub ↗</a>
+    <div className="app-shell">
+      <div className="ambient ambient-one" />
+      <div className="ambient ambient-two" />
+      <header className="site-header">
+        <a className="wordmark" href="/" aria-label="Remove home">
+          <span className="wordmark-icon"><span /></span>
+          <span>remove<span className="wordmark-period">.</span></span>
+        </a>
+        <div className="header-center"><span className="live-dot" /> FREE FOREVER · OPEN SOURCE</div>
+        <a className="github-link" href="https://github.com/Zyro-byte/Remove" target="_blank" rel="noreferrer"><Icon name="github" /> <span>Source code</span></a>
       </header>
 
-      <section className="hero">
-        <div className="eyebrow">FREE · PRIVATE · OPEN SOURCE</div>
-        <h1>Backgrounds out.<br /><span>Possibilities in.</span></h1>
-        <p>Remove image backgrounds with AI running right in your browser. No uploads, no watermark, no account.</p>
-      </section>
+      <main className="page-content">
+        <section className="intro">
+          <div className="eyebrow"><span className="eyebrow-line" /> PRIVATE AI · RUNS IN YOUR BROWSER</div>
+          <h1>Keep what matters.<br /><span>Remove the rest.</span></h1>
+          <p>Clean, high-quality transparent images powered by BiRefNet. Your photos stay on your device — no account, no watermark, no upload.</p>
+          <div className="feature-pills">
+            <span><Icon name="shield" /> Private by design</span>
+            <span><Icon name="sparkles" /> AI-powered</span>
+            <span><Icon name="image" /> Full-resolution PNG</span>
+          </div>
+        </section>
 
-      <section className="workspace">
-        {!file ? (
-          <button className="dropzone" onClick={() => inputRef.current?.click()}
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={(event) => { event.preventDefault(); chooseFile(event.dataTransfer.files[0]); }}>
-            <span className="upload-icon">↑</span>
-            <strong>Drop an image here</strong>
-            <span>or click to browse · PNG, JPG, WEBP</span>
-            <small>Your image never leaves your device</small>
-          </button>
-        ) : (
-          <div className="preview-grid">
-            <div className="preview-card">
-              <div className="preview-label">ORIGINAL</div>
-              <div className="preview-image"><img src={sourceUrl} alt="Original upload" /></div>
-            </div>
-            <div className="preview-card">
-              <div className="preview-label">TRANSPARENT RESULT</div>
-              <div className="preview-image checker">
-                {resultUrl ? <img src={resultUrl} alt="Background removed" /> : <div className="empty-result">{busy ? "Working…" : "Your result appears here"}</div>}
+        <section className="editor-card" aria-label="Background remover">
+          <div className="editor-topline">
+            <div className="editor-title"><span className="editor-status-dot" /> IMAGE WORKSPACE</div>
+            <div className="engine-label">B I R E F N E T <span>·</span> LITE</div>
+          </div>
+
+          {!file ? (
+            <button
+              type="button"
+              className={`dropzone ${dragging ? "dragging" : ""}`}
+              onClick={() => inputRef.current?.click()}
+              onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(event) => { event.preventDefault(); setDragging(false); chooseFile(event.dataTransfer.files[0]); }}
+            >
+              <span className="upload-orbit"><Icon name="upload" /></span>
+              <strong>Drop your image here</strong>
+              <span className="drop-subtitle">or <u>browse files</u> from your device</span>
+              <span className="file-types">PNG <i /> JPG <i /> WEBP <i /> UP TO 40 MP</span>
+            </button>
+          ) : (
+            <div className="preview-grid">
+              <div className="preview-panel">
+                <div className="preview-heading"><span>01</span> ORIGINAL</div>
+                <div className="preview-frame original-frame"><img src={sourceUrl} alt="Original image" /></div>
+                <div className="preview-meta">{file.name}</div>
+              </div>
+              <div className="preview-panel">
+                <div className="preview-heading"><span>02</span> TRANSPARENT RESULT</div>
+                <div className={`preview-frame result-frame ${previewMode}`}>
+                  {resultUrl ? <img src={resultUrl} alt="Image with background removed" /> : <div className="result-placeholder"><Icon name="sparkles" /><span>{busy ? "Working on your image…" : "Your result will appear here"}</span></div>}
+                </div>
+                <div className="preview-meta">{resultUrl ? "Transparent PNG · original dimensions" : "Waiting for processing"}</div>
               </div>
             </div>
+          )}
+
+          <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(event) => { chooseFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
+
+          <div className="editor-actions">
+            {file && <button className="button-quiet" type="button" onClick={clearImage} disabled={busy}><Icon name="refresh" /> Change image</button>}
+            {!file ? (
+              <button className="button-primary" type="button" onClick={() => inputRef.current?.click()}><Icon name="upload" /> Choose an image</button>
+            ) : resultUrl ? (
+              <button className="button-primary" type="button" onClick={download}><Icon name="download" /> Download PNG</button>
+            ) : (
+              <button className="button-primary" type="button" onClick={processImage} disabled={busy}>
+                <Icon name="sparkles" /> {busy ? "Removing background…" : "Remove background"}
+              </button>
+            )}
           </div>
-        )}
 
-        <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" hidden
-          onChange={(event) => chooseFile(event.target.files?.[0])} />
+          {file && resultUrl && (
+            <div className="preview-options" aria-label="Preview background">
+              <span>PREVIEW BACKGROUND</span>
+              <button type="button" className={previewMode === "checker" ? "selected" : ""} onClick={() => setPreviewMode("checker")}>Transparent</button>
+              <button type="button" className={previewMode === "light" ? "selected" : ""} onClick={() => setPreviewMode("light")}>Light</button>
+              <button type="button" className={previewMode === "dark" ? "selected" : ""} onClick={() => setPreviewMode("dark")}>Dark</button>
+            </div>
+          )}
 
-        <div className="actions">
-          {file ? <>
-            <button className="secondary-button" onClick={() => { setFile(null); setSourceUrl(""); setResultUrl(""); setError(""); setStatus("Your images stay on your device."); }}>Choose another</button>
-            <button className="primary-button" disabled={busy} onClick={resultUrl ? download : processImage}>
-              {busy ? "Removing background…" : resultUrl ? "↓ Download PNG" : "Remove background"}
-            </button>
-          </> : <button className="primary-button" onClick={() => inputRef.current?.click()}>Choose an image</button>}
-        </div>
-        <div className="status" role="status">{busy && <span className="spinner" />}{status}</div>
-        {error && <div className="error" role="alert">{error}</div>}
-      </section>
+          <div className="processing-status" role="status" aria-live="polite">
+            <span className={busy ? "status-pulse active" : "status-pulse"} />
+            <span>{status}</span>
+            {device && !busy && <span className="device-chip">{device === "webgpu" ? "WEBGPU" : "WASM CPU"}</span>}
+          </div>
+          {busy && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}
+          {error && <div className="error-message" role="alert">{error}</div>}
+        </section>
 
-      <footer>
-        <span>Made to keep background removal simple.</span>
-        <span>{device ? `Processed locally with ${device.toUpperCase()}` : "Powered by BiRefNet Lite"}</span>
-      </footer>
-    </main>
+        <section className="trust-row">
+          <div><Icon name="shield" /><span><strong>Your images stay yours</strong><small>Processing happens locally in your browser.</small></span></div>
+          <div><Icon name="sparkles" /><span><strong>No artificial limits</strong><small>No watermark or paid export resolution.</small></span></div>
+          <div><Icon name="github" /><span><strong>Open source</strong><small>Inspect, fork and self-host the project.</small></span></div>
+        </section>
+
+        <footer className="site-footer">
+          <span>Made for the simple things.</span>
+          <span>REMOVE <i>·</i> POWERED BY BIREFNET LITE</span>
+        </footer>
+      </main>
+    </div>
   );
 }
