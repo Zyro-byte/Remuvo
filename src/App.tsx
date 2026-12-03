@@ -8,15 +8,12 @@ type WorkerMessage =
 
 const MAX_PIXELS = 40_000_000;
 
-function Icon({ name }: { name: "upload" | "sparkles" | "download" | "refresh" | "shield" | "image" | "github" }) {
+function Icon({ name }: { name: "upload" | "sparkles" | "download" | "refresh" }) {
   const paths: Record<string, ReactNode> = {
     upload: <><path d="M12 16V4" /><path d="m7 9 5-5 5 5" /><path d="M4 20h16" /></>,
     sparkles: <><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /><path d="m19 14 .9 2.1L22 17l-2.1.9L19 20l-.9-2.1L16 17l2.1-.9L19 14Z" /></>,
     download: <><path d="M12 4v11" /><path d="m7 10 5 5 5-5" /><path d="M4 20h16" /></>,
     refresh: <><path d="M20 7v5h-5" /><path d="M4 17v-5h5" /><path d="M5.6 9a7 7 0 0 1 11.6-2L20 12M4 12l2.8 5a7 7 0 0 0 11.6-2" /></>,
-    shield: <><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z" /><path d="m9 12 2 2 4-4" /></>,
-    image: <><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></>,
-    github: <><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 6v-3.9a3.4 3.4 0 0 0-.9-2.7c3-.3 6.1-1.5 6.1-6.7a5.2 5.2 0 0 0-1.4-3.6 4.8 4.8 0 0 0-.1-3.6S17.5.8 15 2.7a13 13 0 0 0-7 0C5.5.8 4.3 1.5 4.3 1.5a4.8 4.8 0 0 0-.1 3.6 5.2 5.2 0 0 0-1.4 3.6c0 5.2 3.1 6.4 6.1 6.7A3.4 3.4 0 0 0 8 18v4" /></>
   };
   return <svg viewBox="0 0 24 24" aria-hidden="true" className="icon" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
@@ -227,27 +224,20 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <div className="ambient ambient-one" />
-      <div className="ambient ambient-two" />
-      <header className="site-header">
-        <a className="wordmark" href="/" aria-label="Remove home">
-          <span className="wordmark-icon"><span /></span>
-          <span>remove<span className="wordmark-period">.</span></span>
-        </a>
-        <div className="header-center"><span className="live-dot" /> FREE · OPEN SOURCE</div>
-        <a className="github-link" href="https://github.com/Zyro-byte/Remove" target="_blank" rel="noreferrer"><Icon name="github" /> <span>Source code</span></a>
+      <header className="masthead">
+        <a className="wordmark" href="/" aria-label="Remove home">remove</a>
+        <nav aria-label="Site">
+          <a className="nav-pill" href="https://github.com/Zyro-byte/Remove" target="_blank" rel="noreferrer">Source code <span aria-hidden="true">↗</span></a>
+          <button type="button" className="theme-toggle" data-theme-toggle aria-label="Switch theme" title="Switch theme (D)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></svg>
+          </button>
+        </nav>
       </header>
 
-      <main className="page-content">
+      <main className={file ? "stage" : "stage split"}>
         <section className="intro">
-          <div className="eyebrow"><span className="eyebrow-line" /> PRIVATE AI · RUNS IN YOUR BROWSER</div>
-          <h1>Keep what matters.<br /><span>Remove the rest.</span></h1>
-          <p>Clean, high-quality transparent images powered by BiRefNet. Your photos stay on your device — no account, no watermark, no upload.</p>
-          <div className="feature-pills">
-            <span><Icon name="shield" /> Private by design</span>
-            <span><Icon name="sparkles" /> AI-powered</span>
-            <span><Icon name="image" /> Full-resolution PNG</span>
-          </div>
+          <h1>Keep what matters.<br />Remove the rest.</h1>
+          <p>Transparent PNGs at your photo’s full size. Your images stay on your device — no account, no watermark, no upload.</p>
         </section>
 
         <section
@@ -257,10 +247,10 @@ export default function App() {
           onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
           onDrop={(event) => { event.preventDefault(); setDragging(false); if (!busy) chooseFile(event.dataTransfer.files[0]); }}
         >
-          <div className="editor-topline">
-            <div className="editor-title"><span className="editor-status-dot" /> IMAGE WORKSPACE</div>
-            <div className="engine-label">B I R E F N E T <span>·</span> LITE</div>
-          </div>
+          <header className="card-header">
+            <h2>{file ? "Your image." : "Add an image."}</h2>
+            <p>{file ? "Processed on this device." : "PNG, JPG or WebP, up to 40 megapixels."}</p>
+          </header>
 
           {!file ? (
             <button
@@ -268,20 +258,19 @@ export default function App() {
               className={`dropzone ${dragging ? "dragging" : ""}`}
               onClick={() => inputRef.current?.click()}
             >
-              <span className="upload-orbit"><Icon name="upload" /></span>
+              <Icon name="upload" />
               <strong>Drop your image here</strong>
               <span className="drop-subtitle">or <u>browse files</u> from your device</span>
-              <span className="file-types">PNG <i /> JPG <i /> WEBP <i /> UP TO 40 MP</span>
             </button>
           ) : (
             <div className="preview-grid">
               <div className="preview-panel">
-                <div className="preview-heading"><span>01</span> ORIGINAL</div>
+                <div className="preview-heading">Original</div>
                 <div className="preview-frame original-frame"><img src={sourceUrl} alt="Original image" /></div>
                 <div className="preview-meta">{file.name}</div>
               </div>
               <div className="preview-panel">
-                <div className="preview-heading"><span>02</span> TRANSPARENT RESULT</div>
+                <div className="preview-heading">Transparent result</div>
                 <div className={`preview-frame result-frame ${previewMode}`}>
                   {resultUrl ? <img src={resultUrl} alt="Image with background removed" /> : <div className="result-placeholder"><Icon name="sparkles" /><span>{busy ? "Working on your image…" : "Your result will appear here"}</span></div>}
                 </div>
@@ -309,7 +298,7 @@ export default function App() {
 
           {file && resultUrl && (
             <div className="preview-options" aria-label="Preview background">
-              <span>PREVIEW BACKGROUND</span>
+              <span>Preview background</span>
               <button type="button" className={previewMode === "checker" ? "selected" : ""} onClick={() => setPreviewMode("checker")}>Transparent</button>
               <button type="button" className={previewMode === "light" ? "selected" : ""} onClick={() => setPreviewMode("light")}>Light</button>
               <button type="button" className={previewMode === "dark" ? "selected" : ""} onClick={() => setPreviewMode("dark")}>Dark</button>
@@ -325,16 +314,6 @@ export default function App() {
           {error && <div className="error-message" role="alert">{error}</div>}
         </section>
 
-        <section className="trust-row">
-          <div><Icon name="shield" /><span><strong>Your images stay yours</strong><small>Processing happens locally in your browser.</small></span></div>
-          <div><Icon name="sparkles" /><span><strong>No export paywall</strong><small>No watermark or paid export resolution.</small></span></div>
-          <div><Icon name="github" /><span><strong>Open source</strong><small>Inspect, fork and self-host the project.</small></span></div>
-        </section>
-
-        <footer className="site-footer">
-          <span>Made for the simple things.</span>
-          <span>REMOVE <i>·</i> POWERED BY BIREFNET LITE</span>
-        </footer>
       </main>
     </div>
   );
