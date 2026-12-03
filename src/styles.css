@@ -1,0 +1,44 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap');
+
+:root{font-family:"DM Sans",sans-serif;color:#f5f5f6;background:#101114;font-synthesis:none;text-rendering:optimizeLegibility}
+*{box-sizing:border-box}
+body{margin:0;min-width:320px;min-height:100vh;background:radial-gradient(ellipse at 50% 0%,#25252c 0%,#101114 52%)}
+button{font:inherit;cursor:pointer}
+.shell{max-width:1120px;margin:0 auto;padding:26px 34px 30px}
+.topbar{height:48px;display:flex;align-items:center;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:10px;color:#fff;text-decoration:none;font:700 20px "Space Grotesk",sans-serif;letter-spacing:-.7px}
+.brand-mark{display:grid;place-items:center;width:30px;height:30px;border-radius:10px;background:#c5f36b;color:#171a11;font-size:21px}
+.privacy{font-size:12px;color:#b9bbc2;display:flex;align-items:center;gap:8px}
+.privacy span{width:7px;height:7px;background:#a9e85a;border-radius:50%;box-shadow:0 0 12px #a9e85a}
+.github{color:#d8d9dd;text-decoration:none;font-size:13px}
+.hero{text-align:center;padding:76px 0 42px}
+.eyebrow{font-size:10px;letter-spacing:2.2px;font-weight:700;color:#c5f36b}
+h1{font:700 clamp(42px,7vw,72px)/1.02 "Space Grotesk",sans-serif;letter-spacing:-4px;margin:18px 0}
+h1 span{color:#c5f36b}
+.hero p{max-width:510px;margin:0 auto;color:#a8aab3;font-size:15px;line-height:1.7}
+.workspace{max-width:900px;margin:0 auto;padding:22px;border:1px solid #303139;border-radius:22px;background:#191a20;box-shadow:0 24px 80px #0005}
+.dropzone{width:100%;min-height:300px;border:1px dashed #555762;border-radius:15px;background:#202128;color:#fff;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;transition:border-color .2s,background .2s}
+.dropzone:hover{border-color:#c5f36b;background:#24272a}
+.upload-icon{display:grid;place-items:center;width:54px;height:54px;border-radius:17px;background:#30352a;color:#c5f36b;font-size:29px;margin-bottom:8px}
+.dropzone strong{font:600 19px "Space Grotesk",sans-serif}
+.dropzone span:not(.upload-icon){font-size:13px;color:#b0b1b8}
+.dropzone small{margin-top:12px;color:#858792;font-size:11px}
+.preview-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.preview-card{min-width:0}
+.preview-label{font-size:10px;font-weight:700;letter-spacing:1.5px;color:#a7a9b2;padding:4px 2px 12px}
+.preview-image{height:340px;border-radius:13px;background:#24252c;display:grid;place-items:center;overflow:hidden}
+.preview-image img{max-width:100%;max-height:100%;object-fit:contain}
+.checker{background-color:#f5f5f5;background-image:linear-gradient(45deg,#d9d9d9 25%,transparent 25%),linear-gradient(-45deg,#d9d9d9 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#d9d9d9 75%),linear-gradient(-45deg,transparent 75%,#d9d9d9 75%);background-size:20px 20px;background-position:0 0,0 10px,10px -10px,-10px 0}
+.empty-result{color:#62636a;font-size:13px}
+.actions{display:flex;justify-content:center;gap:10px;margin-top:20px}
+.primary-button,.secondary-button{border:0;border-radius:10px;padding:13px 22px;font-size:13px;font-weight:700;transition:transform .15s,opacity .15s}
+.primary-button{background:#c5f36b;color:#171a11;min-width:190px}
+.primary-button:hover:not(:disabled){transform:translateY(-1px);background:#d2ff7a}
+.primary-button:disabled{opacity:.55;cursor:wait}
+.secondary-button{background:#303139;color:#e5e5e8}
+.status{min-height:22px;margin-top:15px;display:flex;justify-content:center;align-items:center;gap:9px;color:#a5a7af;font-size:12px}
+.spinner{width:13px;height:13px;border:2px solid #555;border-top-color:#c5f36b;border-radius:50%;animation:spin .8s linear infinite}
+.error{margin-top:8px;text-align:center;color:#ff9b9b;font-size:12px}
+footer{display:flex;justify-content:space-between;gap:12px;max-width:900px;margin:22px auto 0;color:#777983;font-size:11px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(max-width:650px){.shell{padding:18px 15px 24px}.privacy{display:none}.hero{padding:62px 0 32px}h1{letter-spacing:-2.5px}.workspace{padding:12px;border-radius:17px}.preview-grid{grid-template-columns:1fr}.preview-image{height:260px}.actions{flex-direction:column}.primary-button,.secondary-button{width:100%}footer{flex-direction:column;text-align:center}}
