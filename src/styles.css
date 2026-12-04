@@ -14,7 +14,8 @@ h1, h2, p { margin: 0; }
 .icon { width: 18px; height: 18px; flex: none; }
 
 .masthead { display: flex; align-items: center; justify-content: space-between; gap: 16px; max-width: 1440px; min-height: 80px; margin: auto; padding: 16px 32px; }
-.wordmark { font-size: 25px; font-weight: 500; letter-spacing: -.035em; }
+.wordmark { display: inline-flex; align-items: center; gap: 10px; font-size: 25px; font-weight: 600; letter-spacing: -.035em; }
+.brand-icon { display: block; width: 36px; height: 36px; flex: none; object-fit: contain; border-radius: 9px; }
 .masthead nav { display: flex; align-items: center; gap: 8px; }
 .nav-pill, .theme-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border-radius: 999px; font-size: 15px; font-weight: 500; }
 .nav-pill { padding: 10px 19px; background: var(--soft); }
