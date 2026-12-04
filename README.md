@@ -1,7 +1,7 @@
 <div align="center">
   <br>
 
-  <a href="https://github.com/Zyro-byte/Remove">
+  <a href="https://github.com/Zyro-byte/Remuvo">
     <img src="./src/assets/remuvo-app-icon.png" alt="Remuvo app icon" width="180" height="180">
   </a>
 
@@ -21,11 +21,11 @@
   <br>
 
   <p>
-    <a href="https://github.com/Zyro-byte/Remove/stargazers">
-      <img src="https://img.shields.io/github/stars/Zyro-byte/Remove?style=flat-square" alt="GitHub Stars">
+    <a href="https://github.com/Zyro-byte/Remuvo/stargazers">
+      <img src="https://img.shields.io/github/stars/Zyro-byte/Remuvo?style=flat-square" alt="GitHub Stars">
     </a>
-    <a href="https://github.com/Zyro-byte/Remove/issues">
-      <img src="https://img.shields.io/github/issues/Zyro-byte/Remove?style=flat-square" alt="GitHub Issues">
+    <a href="https://github.com/Zyro-byte/Remuvo/issues">
+      <img src="https://img.shields.io/github/issues/Zyro-byte/Remuvo?style=flat-square" alt="GitHub Issues">
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License">
@@ -75,7 +75,7 @@ After processing an image, refine the result before exporting:
 - Restore parts of the original image.
 - Adjust mask strength.
 - Sharpen mask edges.
-- Undo and refine brush edits.
+- Undo, redo, and revert brush edits.
 - Preview the cutout on transparent, light, or dark backgrounds.
 - Retry processing with a brighter AI input when the subject is difficult to separate.
 
@@ -145,13 +145,13 @@ You can use Remuvo from a hosted version of the project when one is available, o
 1. Clone the repository:
 
    ```bash
-   git clone https://github.com/Zyro-byte/Remove.git
+   git clone https://github.com/Zyro-byte/Remuvo.git
    ```
 
 2. Open the project folder:
 
    ```bash
-   cd Remove
+   cd Remuvo
    ```
 
 3. Install dependencies:
@@ -245,7 +245,7 @@ Your browser, extensions, network provider, and the services used to download mo
 
 ## Limitations
 
-- **40-megapixel input limit:** images above 40 megapixels are rejected to reduce browser memory problems.
+- **40-megapixel input limit:** images above a device-dependent size limit are rejected to reduce browser memory problems.
 - **Model resolution:** the AI predicts a mask at its model's output resolution. Scaling the mask to a larger image cannot recreate missing detail.
 - **Hardware differences:** WebGPU availability and performance vary between browsers and devices.
 - **Memory use:** large images and AI models can require substantial memory, especially on phones.
