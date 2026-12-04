@@ -2,7 +2,7 @@
   <br>
 
   <a href="https://github.com/Zyro-byte/Remove">
-    <img src="./src/assets/logo.png" alt="Remuvo logo" width="175">
+    <img src="./src/assets/app-icon.png" alt="Remuvo app icon" width="120" height="120">
   </a>
 
   <br>
