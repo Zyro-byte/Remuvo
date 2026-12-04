@@ -15,8 +15,8 @@ export async function loadImage(file: File, maxPixels: number): Promise<File> {
   const isSvg = file.type === "image/svg+xml" || /\.svg$/i.test(file.name);
   // An <img> needs the SVG type to render it.
   const url = URL.createObjectURL(isSvg ? new Blob([file], { type: "image/svg+xml" }) : file);
+  const image = new Image();
   try {
-    const image = new Image();
     image.src = url;
     try {
       await image.decode();
@@ -45,6 +45,7 @@ export async function loadImage(file: File, maxPixels: number): Promise<File> {
     if (!blob) throw new Error("Could not read this image.");
     return new File([blob], file.name, { type: "image/png" });
   } finally {
+    image.src = "";
     URL.revokeObjectURL(url);
   }
 }
