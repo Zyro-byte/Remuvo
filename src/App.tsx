@@ -1,31 +1,38 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { exportPng } from "./cutout";
 import Editor, { DEFAULT_EDITS, type Edits } from "./Editor";
+import type { Tier } from "./remove.worker";
 import { ACCEPT, loadImage } from "./loadImage";
 
 type Device = "webgpu" | "wasm";
 type WorkerMessage =
   | { type: "status"; message: string; progress?: number }
   | { type: "error"; message: string }
-  | { type: "done"; mask: Blob; width: number; height: number; device: Device; gpuFailed: boolean };
+  | { type: "trying"; tier: Tier }
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier };
 
 const MAX_PIXELS = 40_000_000;
-// Set once a device needs the light model, so it only ever keeps that one.
-const LIGHT_KEY = "remove_light";
-// Present while a run is in progress. Still there on load means the tab crashed.
-const RUNNING_KEY = "remove_running";
+// Smallest model tier this device has had to fall back to. See remove.worker.ts.
+const TIER_KEY = "remove_model_tier";
+// Holds the tier being run. Still there on load means the tab crashed on it.
+const RUNNING_KEY = "remove_running_tier";
+const TIER_NAMES = ["FULL", "MEDIUM", "SMALL"];
 
-function readFlag(key: string) {
-  try { return localStorage.getItem(key) === "1"; } catch { return false; }
+function readNumber(key: string): number | null {
+  try {
+    const value = localStorage.getItem(key);
+    return value === null ? null : Number(value);
+  } catch { return null; }
 }
-function writeFlag(key: string, on: boolean) {
-  try { if (on) localStorage.setItem(key, "1"); else localStorage.removeItem(key); } catch {}
+function writeNumber(key: string, value: number | null) {
+  try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, String(value)); } catch {}
 }
-function prefersLightModel() {
+function startingTier(): Tier {
   const phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
     || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
-  return phone || (memory !== undefined && memory <= 4) || readFlag(LIGHT_KEY);
+  const byDevice = phone || (memory !== undefined && memory <= 4) ? 1 : 0;
+  return Math.min(2, Math.max(byDevice, readNumber(TIER_KEY) ?? 0)) as Tier;
 }
 
 function Icon({ name }: { name: "upload" | "sparkles" | "download" | "refresh" }) {
@@ -53,6 +60,7 @@ export default function App() {
   const [edits, setEdits] = useState<Edits>(DEFAULT_EDITS);
   const [saving, setSaving] = useState(false);
   const [brightened, setBrightened] = useState(false);
+  const [tier, setTier] = useState<Tier>(2);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [status, setStatus] = useState("Ready when you are");
@@ -69,20 +77,23 @@ export default function App() {
       if (message.type === "status") {
         setStatus(message.message);
         setProgress(typeof message.progress === "number" ? Math.max(0, Math.min(100, message.progress)) : 0);
+      } else if (message.type === "trying") {
+        writeNumber(RUNNING_KEY, message.tier);
       } else if (message.type === "error") {
-        writeFlag(RUNNING_KEY, false);
+        writeNumber(RUNNING_KEY, null);
         // A fresh worker releases the memory held by the failed run.
         restartWorker();
         fail(message.message, "Processing stopped");
       } else {
-        if (message.gpuFailed) writeFlag(LIGHT_KEY, true);
+        // Remember a fallback so this device keeps a single model.
+        if (message.tier > startingTier()) writeNumber(TIER_KEY, message.tier);
         void showResult(message, jobRef.current);
       }
     };
     // A crashed worker (failed script load, out of memory) never sends a message.
     worker.onerror = (event) => {
       event.preventDefault();
-      writeFlag(RUNNING_KEY, false);
+      writeNumber(RUNNING_KEY, null);
       restartWorker();
       fail("The AI engine stopped unexpectedly. Please try again, or use a smaller image.", "Processing stopped");
     };
@@ -111,13 +122,14 @@ export default function App() {
 
   useEffect(() => {
     startWorker();
-    if (readFlag(RUNNING_KEY)) {
-      writeFlag(RUNNING_KEY, false);
-      writeFlag(LIGHT_KEY, true);
-      setError("The last run closed the page, probably out of memory. This device will now use the light model. Please try again.");
+    const crashed = readNumber(RUNNING_KEY);
+    if (crashed !== null) {
+      writeNumber(RUNNING_KEY, null);
+      writeNumber(TIER_KEY, Math.min(2, crashed + 1));
+      setError("The last run closed the page, probably out of memory. This device will now use a smaller model. Please try again.");
     }
     // A normal reload or close is not a crash.
-    const leaving = () => writeFlag(RUNNING_KEY, false);
+    const leaving = () => writeNumber(RUNNING_KEY, null);
     window.addEventListener("pagehide", leaving);
     // Ask the browser not to evict the downloaded model.
     void navigator.storage?.persist?.().catch(() => {});
@@ -149,7 +161,8 @@ export default function App() {
         return;
       }
       setCutout({ original, mask });
-      writeFlag(RUNNING_KEY, false);
+      writeNumber(RUNNING_KEY, null);
+      setTier(message.tier);
       setBrightened(brightRef.current);
       setDevice(message.device);
       setStatus(`Done · ${message.width.toLocaleString()} × ${message.height.toLocaleString()}`);
@@ -157,7 +170,7 @@ export default function App() {
       setBusy(false);
     } catch (cause) {
       if (job !== jobRef.current) return;
-      writeFlag(RUNNING_KEY, false);
+      writeNumber(RUNNING_KEY, null);
       fail(cause instanceof Error ? cause.message : "Could not show the result.", "Processing stopped");
     }
   }
@@ -205,8 +218,7 @@ export default function App() {
       if (pixels > MAX_PIXELS) {
         throw new Error("This image is very large. Please use an image under 40 megapixels for reliable browser memory usage.");
       }
-      writeFlag(RUNNING_KEY, true);
-      workerRef.current.postMessage({ file, light: prefersLightModel(), brighten });
+      workerRef.current.postMessage({ file, tier: startingTier(), brighten });
       setStatus("Starting the AI model…");
     } catch (cause) {
       if (job !== jobRef.current) return;
@@ -216,7 +228,7 @@ export default function App() {
 
   function cancelProcessing() {
     jobRef.current += 1;
-    writeFlag(RUNNING_KEY, false);
+    writeNumber(RUNNING_KEY, null);
     restartWorker();
     setBusy(false);
     setProgress(0);
@@ -352,7 +364,7 @@ export default function App() {
           <div className="processing-status" role="status" aria-live="polite">
             <span className={busy ? "status-pulse active" : "status-pulse"} />
             <span>{status}</span>
-            {device && !busy && <span className="device-chip">{device === "webgpu" ? "WEBGPU" : "LIGHT MODEL"}{brightened ? " · BRIGHT" : ""}</span>}
+            {device && !busy && <span className="device-chip">{TIER_NAMES[tier]} · {device === "webgpu" ? "GPU" : "CPU"}{brightened ? " · BRIGHT" : ""}</span>}
           </div>
           {busy && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}
           {error && <div className="error-message" role="alert">{error}</div>}

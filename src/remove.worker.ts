@@ -1,70 +1,45 @@
-/// <reference lib="webworker" />
-
 import { AutoModel, AutoProcessor, RawImage, env, pipeline } from "@huggingface/transformers";
 
-const WEBGPU_MODEL_ID = "wonfy/BiRefNet_lite-ONNX-webgpu";
-const LIGHT_MODEL_ID = "onnx-community/ormbg-ONNX";
+env.allowLocalModels = false;
+env.useBrowserCache = true;
+env.useWasmCache = true;
+
+// Tiers, best first. A device moves down only when the one above fails on it.
+// 0: BiRefNet Lite 1024 (GPU only)  1: BiRefNet Lite 512  2: ormbg (smallest)
+export type Tier = 0 | 1 | 2;
+const MODELS = [
+  { id: "wonfy/BiRefNet_lite-ONNX-webgpu", revision: "main" },
+  // Third-party MIT export, pinned so it cannot change under us.
+  { id: "studioludens/birefnet-lite-512", revision: "4a3c40c36c94093cc1e724d9ea428b8fa4b57dc7" },
+  { id: "onnx-community/ormbg-ONNX", revision: "main" }
+] as const;
 const MAX_INPUT_SIDE = 1536;
 
 type Device = "webgpu" | "wasm";
-type Runtime = { model: any; processor: any; device: Device };
-type WorkerInput = { file: File; light: boolean; brighten: boolean };
+type Runtime = { tier: Tier; device: Device; model: any; processor: any };
+type WorkerInput = { file: File; tier: Tier; brighten: boolean };
 type WorkerOutput =
   | { type: "status"; message: string; progress?: number }
-  | { type: "done"; mask: Blob; width: number; height: number; device: Device; gpuFailed: boolean }
+  | { type: "trying"; tier: Tier }
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier }
   | { type: "error"; message: string };
 
-let runtimePromise: Promise<Runtime> | null = null;
-
-env.useBrowserCache = true;
-env.useWasmCache = true;
+let runtime: Runtime | null = null;
+// Set when the medium model fails on the GPU, so it gets one more try on the CPU.
+let gpuBroken = false;
 
 function report(message: string, progress?: number) {
   self.postMessage({ type: "status", message, progress } satisfies WorkerOutput);
 }
 
-function progressMessage(event: { status?: string; file?: string; progress?: number }) {
-  const name = event.file?.split("/").pop();
+function progress_callback(event: { status?: string; progress?: number }) {
   // Only the aggregate event drives the bar; per-file events would make it jump backwards.
   if (event.status === "progress_total" && typeof event.progress === "number") {
-    report("Downloading BiRefNet Lite…", event.progress);
-  } else if (event.status === "initiate") {
-    report(name ? `Preparing ${name}…` : "Preparing AI model…");
+    report("Downloading AI model…", event.progress);
   }
 }
 
-async function loadWebGpuRuntime(): Promise<Runtime> {
-  report("Preparing WebGPU model…");
-  const [model, processor] = await Promise.all([
-    AutoModel.from_pretrained(WEBGPU_MODEL_ID, {
-      device: "webgpu",
-      dtype: "fp32",
-      model_file_name: "model_fp16",
-      progress_callback: progressMessage
-    } as never),
-    AutoProcessor.from_pretrained(WEBGPU_MODEL_ID)
-  ]);
-  return { model, processor, device: "webgpu" };
-}
-
-// Small model for phones and devices without a usable GPU. BiRefNet on CPU needs
-// far more memory than a browser tab is allowed, which reloads the page.
-async function loadLightRuntime(): Promise<Runtime> {
-  // Remove the larger file that an earlier version offered.
-  await forgetCached(LIGHT_MODEL_ID, "model_fp16");
-  report("Preparing the light model…");
-  const segment = await (pipeline as any)("background-removal", LIGHT_MODEL_ID, {
-    device: "wasm",
-    dtype: "q8",
-    // Trade a little speed for a lower memory peak.
-    session_options: { enableCpuMemArena: false, enableMemPattern: false },
-    progress_callback: progressMessage
-  });
-  return { model: segment, processor: null, device: "wasm" };
-}
-
-// The WebGPU graph is fp16, so the adapter must support shader-f16.
-// Checking first avoids downloading a model that cannot run on this device.
+// The fp16 graphs need shader-f16 to run on the GPU.
 async function canUseWebGpu(): Promise<boolean> {
   try {
     const gpu = (self.navigator as unknown as {
@@ -77,31 +52,57 @@ async function canUseWebGpu(): Promise<boolean> {
   }
 }
 
-let webGpuDisabled = false;
+async function load(tier: Tier): Promise<Runtime> {
+  const { id, revision } = MODELS[tier];
+  const gpu = tier < 2 && !gpuBroken && (await canUseWebGpu());
+  if (tier === 0 && !gpu) throw new Error("This model needs a GPU.");
+  const device: Device = gpu ? "webgpu" : "wasm";
+  // Trade a little speed for a lower memory peak on the CPU.
+  const session_options = device === "wasm" ? { enableCpuMemArena: false, enableMemPattern: false } : undefined;
+  self.postMessage({ type: "trying", tier } satisfies WorkerOutput);
 
-function getRuntime(light: boolean): Promise<Runtime> {
-  if (!runtimePromise) {
-    runtimePromise = (async () => {
-      if (!light && !webGpuDisabled && (await canUseWebGpu())) {
-        try {
-          return await loadWebGpuRuntime();
-        } catch (error) {
-          console.warn("WebGPU model failed to load; trying WASM.", error);
-          webGpuDisabled = true;
-          await forgetCached(WEBGPU_MODEL_ID);
-          report("WebGPU unavailable on this device. Switching to the light model…");
-        }
-      }
-      return loadLightRuntime();
-    })().catch((error) => {
-      runtimePromise = null;
-      throw error;
-    });
+  if (tier === 2) {
+    const model = await (pipeline as any)("background-removal", id, { revision, device, dtype: "q8", session_options, progress_callback });
+    return { tier, device, model, processor: null };
   }
-  return runtimePromise;
+  const [model, processor] = await Promise.all([
+    AutoModel.from_pretrained(id, {
+      revision,
+      device,
+      dtype: tier === 0 ? "fp32" : "fp16",
+      ...(tier === 0 ? { model_file_name: "model_fp16" } : {}),
+      session_options,
+      progress_callback
+    } as any),
+    AutoProcessor.from_pretrained(id, { revision, progress_callback } as any)
+  ]);
+  return { tier, device, model, processor };
 }
 
-// Both models work at about 1024px, so a full-size copy only wastes memory.
+async function predictMask({ tier, model, processor }: Runtime, image: RawImage): Promise<Blob> {
+  if (tier === 2) {
+    const result = await model(image);
+    const cutout = Array.isArray(result) ? result[0] : result;
+    const alpha = new Uint8ClampedArray(cutout.width * cutout.height);
+    for (let i = 0; i < alpha.length; i++) alpha[i] = cutout.data[i * cutout.channels + cutout.channels - 1];
+    return (await new RawImage(alpha, cutout.width, cutout.height, 1).toBlob()) as Blob;
+  }
+  const { pixel_values } = await processor(image);
+  let output: any;
+  try {
+    const result = await model({ input_image: pixel_values });
+    // The two exports name their output differently.
+    output = result.output_image ?? result.logits;
+    // Kept at model resolution: the page scales it once while compositing.
+    const mask = RawImage.fromTensor(output[0].sigmoid().mul(255).to("uint8"));
+    return (await mask.toBlob()) as Blob;
+  } finally {
+    pixel_values.dispose?.();
+    output?.dispose?.();
+  }
+}
+
+// Both model sizes are at most 1024px, so a full-size copy only wastes memory.
 async function readImage(file: File, brighten: boolean) {
   const bitmap = await createImageBitmap(file);
   const { width, height } = bitmap;
@@ -123,69 +124,49 @@ async function readImage(file: File, brighten: boolean) {
   return { image, width, height };
 }
 
-// Keep one model on the device: drop files that are no longer used.
-async function forgetCached(...parts: string[]) {
+// Keep one model on the device: delete the files of every other one.
+async function forgetOtherModels(keep: Tier) {
   try {
     const cache = await caches.open("transformers-cache");
     for (const request of await cache.keys()) {
-      if (parts.every((part) => request.url.includes(part))) await cache.delete(request);
+      if (MODELS.some(({ id }, tier) => tier !== keep && request.url.includes(`${id}/`))) await cache.delete(request);
     }
   } catch {}
 }
 
-async function predictMask(runtime: Runtime, image: RawImage): Promise<Blob> {
-  if (runtime.device === "wasm") {
-    const result = await runtime.model(image);
-    const cutout = Array.isArray(result) ? result[0] : result;
-    const alpha = new Uint8ClampedArray(cutout.width * cutout.height);
-    for (let i = 0; i < alpha.length; i++) alpha[i] = cutout.data[i * cutout.channels + cutout.channels - 1];
-    return (await new RawImage(alpha, cutout.width, cutout.height, 1).toBlob()) as Blob;
-  }
-  const { pixel_values } = await runtime.processor(image);
-  let output: any;
-  try {
-    ({ output_image: output } = await runtime.model({ input_image: pixel_values }));
-    // Kept at model resolution: the page scales it once while compositing.
-    const mask = RawImage.fromTensor(output[0].sigmoid().mul(255).to("uint8"));
-    return (await mask.toBlob()) as Blob;
-  } finally {
-    pixel_values.dispose?.();
-    output?.dispose?.();
-  }
-}
-
 self.onmessage = async (event: MessageEvent<WorkerInput>) => {
-  const { file, light, brighten } = event.data;
+  const { file, brighten } = event.data;
   try {
-    report("Loading the AI model…");
-    let runtime = await getRuntime(light);
     report("Preparing your image…");
     const { image, width, height } = await readImage(file, brighten);
-    report("Removing the background…");
-    let mask: Blob;
-    try {
-      mask = await predictMask(runtime, image);
-    } catch (error) {
-      if (runtime.device !== "webgpu") throw error;
-      // WebGPU can load successfully and still fail while running (e.g. out of GPU memory).
-      console.warn("WebGPU inference failed; trying WASM.", error);
-      webGpuDisabled = true;
-      runtimePromise = null;
-      await runtime.model.dispose?.().catch(() => {});
-      await forgetCached(WEBGPU_MODEL_ID);
-      report("GPU processing failed. Switching to the light model…");
-      runtime = await getRuntime(true);
-      report("Removing the background on CPU…");
-      mask = await predictMask(runtime, image);
+    let tier = event.data.tier;
+    for (;;) {
+      try {
+        if (!runtime || runtime.tier < tier) {
+          report("Loading the AI model…");
+          runtime = await load(tier);
+        }
+        tier = runtime.tier;
+        report("Removing the background…");
+        const mask = await predictMask(runtime, image);
+        await forgetOtherModels(tier);
+        self.postMessage({ type: "done", mask, width, height, device: runtime.device, tier } satisfies WorkerOutput);
+        return;
+      } catch (error) {
+        if (tier === 2) throw error;
+        console.warn(`Model tier ${tier} failed; trying a smaller one.`, error);
+        await runtime?.model.dispose?.().catch(() => {});
+        const retryOnCpu = tier === 1 && runtime?.device === "webgpu";
+        runtime = null;
+        if (retryOnCpu) {
+          gpuBroken = true;
+          report("GPU processing failed. Trying on the CPU…");
+          continue;
+        }
+        tier = (tier + 1) as Tier;
+        report("Switching to a smaller model…");
+      }
     }
-    self.postMessage({
-      type: "done",
-      mask,
-      width,
-      height,
-      device: runtime.device,
-      gpuFailed: webGpuDisabled
-    } satisfies WorkerOutput);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const outOfMemory = /bad_alloc|out of memory|memory allocation|ERROR_CODE: 6/i.test(message);
