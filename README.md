@@ -20,7 +20,7 @@ A free, open-source background remover inspired by the simplicity of remove.bg. 
 
 The preferred WebGPU model is [wonfy/BiRefNet_lite-ONNX-webgpu](https://huggingface.co/wonfy/BiRefNet_lite-ONNX-webgpu). It uses the BiRefNet Lite weights in a graph adapted for browser WebGPU. Its FP16 model file is approximately 123 MB. The code loads it with Transformers.js using the model card's documented model_file_name configuration.
 
-Phones and low-memory devices use [studioludens/birefnet-lite-512](https://huggingface.co/studioludens/birefnet-lite-512), a third-party MIT export of BiRefNet Lite at 512px (about 94 MB), pinned to a fixed revision. If it fails or crashes, the device falls back to [onnx-community/ormbg-ONNX](https://huggingface.co/onnx-community/ormbg-ONNX) (Apache-2.0, about 44 MB), which is aimed at photos of people.
+Phones and low-memory devices use the smallest model below. Computers without a suitable GPU use [studioludens/birefnet-lite-512](https://huggingface.co/studioludens/birefnet-lite-512), a third-party MIT export of BiRefNet Lite at 512px (about 94 MB), pinned to a fixed revision. If it fails or crashes, and on phones, the app uses [onnx-community/ormbg-ONNX](https://huggingface.co/onnx-community/ormbg-ONNX) (Apache-2.0, about 44 MB), which is aimed at photos of people.
 
 Each model is downloaded from Hugging Face on first use and kept in the browser's cache. Model weights are not committed to this repository.
 

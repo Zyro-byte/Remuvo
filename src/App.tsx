@@ -31,7 +31,8 @@ function startingTier(): Tier {
   const phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
     || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
-  const byDevice = phone || (memory !== undefined && memory <= 4) ? 1 : 0;
+  // Phones get the smallest model: the 512px BiRefNet crashed the tab on a real phone.
+  const byDevice = phone || (memory !== undefined && memory <= 4) ? 2 : 0;
   return Math.min(2, Math.max(byDevice, readNumber(TIER_KEY) ?? 0)) as Tier;
 }
 
