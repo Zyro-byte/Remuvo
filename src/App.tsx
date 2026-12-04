@@ -3,6 +3,7 @@ import { exportPng } from "./cutout";
 import Editor, { DEFAULT_EDITS, type Edits } from "./Editor";
 import type { Tier } from "./remove.worker";
 import { ACCEPT, loadImage } from "./loadImage";
+import appIcon from "./assets/remuvo-app-icon.png";
 
 type Device = "webgpu" | "wasm";
 type WorkerMessage =
@@ -11,21 +12,37 @@ type WorkerMessage =
   | { type: "trying"; tier: Tier }
   | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier };
 
-const MAX_PIXELS = 40_000_000;
-// Smallest model tier this device has had to fall back to. See remove.worker.ts.
-const TIER_KEY = "remove_model_tier";
-// Holds the tier being run. Still there on load means the tab crashed on it.
-const RUNNING_KEY = "remove_running_tier";
+// Keep full-resolution canvas work within a safer memory budget on each device.
+function maxPixelsForDevice(): number {
+  const phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+    || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  if (phone || (memory !== undefined && memory <= 4)) return 8_000_000;
+  if (memory !== undefined && memory <= 8) return 14_000_000;
+  return 20_000_000;
+}
+// Keep the previous keys readable so existing users retain their model choice.
+const TIER_KEY = "remuvo_model_tier";
+const LEGACY_TIER_KEY = "remove_model_tier";
+const RUNNING_KEY = "remuvo_running_tier";
+const LEGACY_RUNNING_KEY = "remove_running_tier";
 const TIER_NAMES = ["FULL", "MEDIUM", "SMALL"];
 
 function readNumber(key: string): number | null {
   try {
     const value = localStorage.getItem(key);
-    return value === null ? null : Number(value);
+    if (value === null) return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && Number.isInteger(parsed) ? parsed : null;
   } catch { return null; }
 }
 function writeNumber(key: string, value: number | null) {
-  try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, String(value)); } catch {}
+  const legacy = key === TIER_KEY ? LEGACY_TIER_KEY : key === RUNNING_KEY ? LEGACY_RUNNING_KEY : null;
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(value));
+    if (legacy) localStorage.removeItem(legacy);
+  } catch {}
 }
 function startingTier(): Tier {
   const phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
@@ -33,7 +50,9 @@ function startingTier(): Tier {
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
   // Phones get the smallest model: the 512px BiRefNet crashed the tab on a real phone.
   const byDevice = phone || (memory !== undefined && memory <= 4) ? 2 : 0;
-  return Math.min(2, Math.max(byDevice, readNumber(TIER_KEY) ?? 0)) as Tier;
+  const saved = readNumber(TIER_KEY) ?? readNumber(LEGACY_TIER_KEY);
+  const validSaved = saved !== null && saved >= 0 && saved <= 2 ? saved : 0;
+  return Math.max(byDevice, validSaved) as Tier;
 }
 
 function Icon({ name }: { name: "upload" | "sparkles" | "download" | "refresh" }) {
@@ -123,8 +142,18 @@ export default function App() {
 
   useEffect(() => {
     startWorker();
-    const crashed = readNumber(RUNNING_KEY);
-    if (crashed !== null) {
+    document.title = "Remuvo — Private AI background remover";
+    for (const rel of ["icon", "apple-touch-icon"]) {
+      let link = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+      if (!link) {
+        link = document.createElement("link");
+        link.rel = rel;
+        document.head.appendChild(link);
+      }
+      link.href = appIcon;
+    }
+    const crashed = readNumber(RUNNING_KEY) ?? readNumber(LEGACY_RUNNING_KEY);
+    if (crashed !== null && crashed >= 0 && crashed <= 2) {
       writeNumber(RUNNING_KEY, null);
       writeNumber(TIER_KEY, Math.min(2, crashed + 1));
       setError("The last run closed the page, probably out of memory. This device will now use a smaller model. Please try again.");
@@ -182,7 +211,7 @@ export default function App() {
     setError("");
     let nextFile: File;
     try {
-      nextFile = await loadImage(picked, MAX_PIXELS);
+      nextFile = await loadImage(picked, maxPixelsForDevice());
     } catch (cause) {
       if (job === jobRef.current) setError(cause instanceof Error ? cause.message : "Could not read this image.");
       return;
@@ -216,8 +245,9 @@ export default function App() {
       const pixels = bitmap.width * bitmap.height;
       bitmap.close();
       if (job !== jobRef.current) return;
-      if (pixels > MAX_PIXELS) {
-        throw new Error("This image is very large. Please use an image under 40 megapixels for reliable browser memory usage.");
+      const maxPixels = maxPixelsForDevice();
+      if (pixels > maxPixels) {
+        throw new Error(`This image is too large for this device. Please use an image under ${Math.round(maxPixels / 1_000_000)} megapixels for reliable browser memory usage.`);
       }
       workerRef.current.postMessage({ file, tier: startingTier(), brighten });
       setStatus("Starting the AI model…");
@@ -276,9 +306,9 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="masthead">
-        <a className="wordmark" href="/" aria-label="Remove home">remove</a>
+        <a className="wordmark" href="/" aria-label="Remuvo home"><img className="brand-icon" src={appIcon} alt="" />Remuvo</a>
         <nav aria-label="Site">
-          <a className="nav-pill" href="https://github.com/Zyro-byte/Remove" target="_blank" rel="noreferrer">Source code <span aria-hidden="true">↗</span></a>
+          <a className="nav-pill" href="https://github.com/Zyro-byte/Remuvo" target="_blank" rel="noreferrer">Source code <span aria-hidden="true">↗</span></a>
           <button type="button" className="theme-toggle" data-theme-toggle aria-label="Switch theme" title="Switch theme (D)">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></svg>
           </button>
@@ -300,7 +330,7 @@ export default function App() {
         >
           <header className="card-header">
             <h2>{file ? "Your image." : "Add an image."}</h2>
-            <p>{file ? "Processed on this device." : "Most image formats, up to 40 megapixels."}</p>
+            <p>{file ? "Processed on this device." : "Most image formats, with a device-aware size limit."}</p>
           </header>
 
           {!file ? (
