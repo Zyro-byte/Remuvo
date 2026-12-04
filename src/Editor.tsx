@@ -22,6 +22,32 @@ export default function Editor({ original, mask, background, edits, onChange }: 
   const drawingRef = useRef<{ id: number; stroke: Stroke } | null>(null);
   const [tool, setTool] = useState<Tool>("move");
   const [brush, setBrush] = useState(40);
+  const [past, setPast] = useState<Edits[]>([]);
+  const [future, setFuture] = useState<Edits[]>([]);
+
+  function applyEdits(next: Edits) {
+    setPast((items) => [...items.slice(-99), edits]);
+    setFuture([]);
+    onChange(next);
+  }
+
+  function undo() {
+    if (!past.length) return;
+    const previous = past[past.length - 1];
+    setPast((items) => items.slice(0, -1));
+    setFuture((items) => [edits, ...items]);
+    onChange(previous);
+  }
+
+  function redo() {
+    if (!future.length) return;
+    const next = future[0];
+    setFuture((items) => items.slice(1));
+    setPast((items) => [...items, edits]);
+    onChange(next);
+  }
+
+  const canRevert = edits.strokes.length > 0 || edits.strength !== 0 || !edits.solid || !edits.sharpen;
 
   const scale = Math.min(1, PREVIEW_SIDE / Math.max(original.width, original.height));
   const width = Math.max(1, Math.round(original.width * scale));
@@ -71,10 +97,17 @@ export default function Editor({ original, mask, background, edits, onChange }: 
     const drawing = drawingRef.current;
     if (!drawing || drawing.id !== event.pointerId) return;
     drawingRef.current = null;
-    onChange({ ...edits, strokes: [...edits.strokes, drawing.stroke] });
+    applyEdits({ ...edits, strokes: [...edits.strokes, drawing.stroke] });
   }
 
-  const tools: [Tool, string][] = [["move", "Scroll"], ["erase", "Erase"], ["restore", "Restore"]];
+  function cancel(event: PointerEvent<HTMLCanvasElement>) {
+    const drawing = drawingRef.current;
+    if (!drawing || drawing.id !== event.pointerId) return;
+    drawingRef.current = null;
+    redraw(edits.strokes);
+  }
+
+  const tools: [Tool, string][] = [["move", "Move"], ["erase", "Erase"], ["restore", "Restore"]];
 
   return (
     <div className="editor">
@@ -88,7 +121,7 @@ export default function Editor({ original, mask, background, edits, onChange }: 
           onPointerDown={start}
           onPointerMove={move}
           onPointerUp={end}
-          onPointerCancel={end}
+          onPointerCancel={cancel}
         />
       </div>
 
@@ -96,13 +129,14 @@ export default function Editor({ original, mask, background, edits, onChange }: 
         {tools.map(([value, label]) => (
           <button key={value} type="button" aria-pressed={tool === value} className={tool === value ? "selected" : ""} onClick={() => setTool(value)}>{label}</button>
         ))}
-        <button type="button" disabled={!edits.strokes.length} onClick={() => onChange({ ...edits, strokes: edits.strokes.slice(0, -1) })}>Undo</button>
-        <button type="button" disabled={!edits.strokes.length && !edits.strength && edits.solid && edits.sharpen} onClick={() => onChange(DEFAULT_EDITS)}>Reset</button>
+        <button type="button" disabled={!past.length} onClick={undo}>Undo</button>
+        <button type="button" disabled={!future.length} onClick={redo}>Redo</button>
+        <button type="button" disabled={!canRevert} onClick={() => applyEdits(DEFAULT_EDITS)}>Revert</button>
       </div>
 
       <div className="preview-options" aria-label="Edge settings">
-        <button type="button" aria-pressed={edits.solid} className={edits.solid ? "selected" : ""} onClick={() => onChange({ ...edits, solid: !edits.solid })}>Solid cutout</button>
-        <button type="button" aria-pressed={edits.sharpen} className={edits.sharpen ? "selected" : ""} onClick={() => onChange({ ...edits, sharpen: !edits.sharpen })}>Sharpen edges</button>
+        <button type="button" aria-pressed={edits.solid} className={edits.solid ? "selected" : ""} onClick={() => applyEdits({ ...edits, solid: !edits.solid })}>Solid cutout</button>
+        <button type="button" aria-pressed={edits.sharpen} className={edits.sharpen ? "selected" : ""} onClick={() => applyEdits({ ...edits, sharpen: !edits.sharpen })}>Sharpen edges</button>
       </div>
 
       {tool !== "move" && (
@@ -113,7 +147,7 @@ export default function Editor({ original, mask, background, edits, onChange }: 
       )}
       <label className="slider">
         <span>Cutout: keep less ↔ keep more</span>
-        <input type="range" min={-100} max={100} step={5} value={edits.strength} onChange={(event) => onChange({ ...edits, strength: Number(event.target.value) })} />
+        <input type="range" min={-100} max={100} step={5} value={edits.strength} onChange={(event) => applyEdits({ ...edits, strength: Number(event.target.value) })} />
       </label>
     </div>
   );
