@@ -3,7 +3,7 @@ import { exportPng } from "./cutout";
 import Editor, { DEFAULT_EDITS, type Edits } from "./Editor";
 import type { Tier } from "./remove.worker";
 import { ACCEPT, loadImage } from "./loadImage";
-import appIcon from "./assets/remuvo-app-icon.png";
+const appIcon = new URL("./assets/remuvo-app-icon.png", import.meta.url).href;
 
 type Device = "webgpu" | "wasm";
 type WorkerMessage =
