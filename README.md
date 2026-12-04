@@ -2,7 +2,7 @@
   <br>
 
   <a href="https://github.com/Zyro-byte/Remove">
-    <img src="https://raw.githubusercontent.com/Zyro-byte/Remove/main/src/assets/logo.png" alt="Remuvo logo" width="175">
+    <img src="./src/assets/logo.png" alt="Remuvo logo" width="175">
   </a>
 
   <br>
