@@ -156,7 +156,8 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
         if (tier === 2) throw error;
         console.warn(`Model tier ${tier} failed; trying a smaller one.`, error);
         await runtime?.model.dispose?.().catch(() => {});
-        const retryOnCpu = tier === 1 && runtime?.device === "webgpu";
+        // Also covers a failure while loading, when no runtime exists yet.
+        const retryOnCpu = tier === 1 && !gpuBroken && (await canUseWebGpu());
         runtime = null;
         if (retryOnCpu) {
           gpuBroken = true;
