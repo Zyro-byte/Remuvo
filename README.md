@@ -1,35 +1,75 @@
-# Remove
+<p align="center">
+  <img width="195" alt="Remuvo logo" src="src/assets/logo.png" />
+</p>
 
-A free, open-source background remover inspired by the simplicity of remove.bg. AI inference runs locally in the visitor's browser: photos are not uploaded to an image-processing server.
+<h1 align="center">Remuvo</h1>
 
-## What is implemented
+<p align="center">
+  A free, open-source AI background remover that runs directly in your browser.
+  <br />
+  Private by default. No account. No watermark.
+</p>
 
-- React, Vite and TypeScript interface.
-- BiRefNet Lite inference in a dedicated Web Worker.
-- WebGPU-first inference using an ONNX graph adapted for browser WebGPU.
-- Smaller models for phones and browsers without working WebGPU.
-- Original-resolution transparent PNG export.
-- Drag-and-drop and file picker.
-- Erase and restore brushes, undo, and a faint-area strength slider.
-- Solid cutout by default (no see-through areas), an edge sharpening switch, plus a retry with a brightened AI input.
-- PNG, JPEG, WebP, GIF (first frame), BMP, AVIF, SVG and ICO input; HEIC and TIFF where the browser can decode them (such as Safari).
-- Local preview and download; no account or watermark.
-- Vercel static deployment configuration.
+---
 
-## AI model
+## About
 
-The preferred WebGPU model is [wonfy/BiRefNet_lite-ONNX-webgpu](https://huggingface.co/wonfy/BiRefNet_lite-ONNX-webgpu). It uses the BiRefNet Lite weights in a graph adapted for browser WebGPU. Its FP16 model file is approximately 123 MB. The code loads it with Transformers.js using the model card's documented model_file_name configuration.
+**Remuvo** removes backgrounds from images using AI, with a focus on keeping the experience simple, fast, and accessible.
 
-Phones and low-memory devices use the smallest model below. Computers without a suitable GPU use [studioludens/birefnet-lite-512](https://huggingface.co/studioludens/birefnet-lite-512), a third-party MIT export of BiRefNet Lite at 512px (about 94 MB), pinned to a fixed revision. If it fails or crashes, and on phones, the app uses [onnx-community/ormbg-ONNX](https://huggingface.co/onnx-community/ormbg-ONNX) (Apache-2.0, about 44 MB), which is aimed at photos of people.
+The AI runs locally on your device in your browser. Your images are processed on your own device instead of being sent to an image-processing server.
 
-Each model is downloaded from Hugging Face on first use and kept in the browser's cache. Model weights are not committed to this repository.
+- **Local AI processing** — your images stay on your device.
+- **WebGPU acceleration** — uses your GPU when supported.
+- **Device-aware models** — selects smaller models for phones and less powerful devices.
+- **Full-resolution export** — save transparent PNGs at the original image dimensions.
+- **Built-in editing tools** — refine the result with erase and restore brushes.
+
+## Features
+
+- Drag and drop images or choose them from your device.
+- Remove image backgrounds with BiRefNet-based AI models.
+- WebGPU-first inference in a dedicated Web Worker.
+- Fallback models for browsers without suitable WebGPU support and for mobile devices.
+- Erase and restore brushes, undo, and a faint-area strength control.
+- Optional edge sharpening and a brightened-input retry.
+- Export transparent PNG images without a watermark.
+- No account required.
+
+**Supported input formats:** PNG, JPEG, WebP, GIF (first frame), BMP, AVIF, SVG and ICO. HEIC and TIFF depend on browser decoding support.
+
+## How it works
+
+1. Choose or drop an image into Remuvo.
+2. Remuvo loads the appropriate AI model in your browser.
+3. The model generates a foreground mask and the app creates the transparent cutout.
+4. Refine the result if needed, then export it as a PNG.
+
+AI models are downloaded from Hugging Face when needed and cached by the browser. Model weights are not stored in this repository.
+
+## AI models
+
+Remuvo uses different model options depending on browser and device capabilities:
+
+| Model | Purpose |
+| --- | --- |
+| [BiRefNet Lite WebGPU](https://huggingface.co/wonfy/BiRefNet_lite-ONNX-webgpu) | Preferred model for supported WebGPU devices |
+| [BiRefNet Lite 512](https://huggingface.co/studioludens/birefnet-lite-512) | Fallback for computers without suitable WebGPU support |
+| [ORMBG ONNX](https://huggingface.co/onnx-community/ormbg-ONNX) | Smaller fallback, also used on phones |
+
+Model files are fetched on first use, so the first removal may take longer depending on your internet connection. After caching, later uses can be faster.
 
 ## Run locally
 
+You’ll need [Node.js](https://nodejs.org/) and npm.
+
 ~~~bash
+git clone https://github.com/Zyro-byte/Remove.git
+cd Remove
 npm install
 npm run dev
 ~~~
+
+Open the local URL printed by Vite in your browser.
 
 ## Production build
 
@@ -38,16 +78,39 @@ npm run build
 npm run preview
 ~~~
 
-## Deploy to Vercel
+The production-ready files are generated in the `dist` directory.
 
-Import this repository into Vercel. The included vercel.json builds the Vite app and serves the dist directory as a static site. There is intentionally no image-processing API or server-side model: inference runs on the visitor's device, which avoids per-image server costs and keeps uploaded photos private.
+## Deployment
 
-The same static build can be hosted on other static hosting providers.
+Remuvo is designed to work as a static web app and can be deployed to Vercel or another static hosting provider.
 
-## Performance and limits
+The repository includes a `vercel.json` configuration. There is no image-processing API in the current implementation: inference happens in the visitor’s browser.
 
-The model predicts a 1024 × 1024 mask. The app scales that mask to the source image's original dimensions before compositing it into a PNG, so the exported file keeps the source dimensions (including Full HD). Upscaling the mask does not invent detail that was not present in the model output. Browser memory varies by device; the current UI rejects images above 40 megapixels to reduce the risk of tab crashes. WebGPU availability and performance vary by browser, operating system and GPU.
+## Performance and limitations
 
-## Licensing
+- The model predicts a 1024 × 1024 mask. Remuvo scales that mask to the original image dimensions for export.
+- Exported PNGs retain the source image dimensions, including Full HD and larger images.
+- Upscaling a mask does not create detail that was not present in the model output.
+- Images above 40 megapixels are currently rejected to reduce the risk of browser memory issues.
+- WebGPU support and performance vary by browser, operating system, and GPU.
+- The first run may require downloading a large model.
 
-The application code is MIT licensed. The BiRefNet Lite model cards identify the model as MIT licensed; the WebGPU graph adaptation also states that it retains the original weights and MIT licensing. Review the model repositories and their notices before redistributing model files or using the project commercially. The model's training-data terms are separate from the model-code licence.
+## Tech stack
+
+- **React 19** — user interface
+- **TypeScript** — application logic
+- **Vite** — development and production builds
+- **Transformers.js** — in-browser model inference
+- **ONNX Runtime / WebGPU** — accelerated AI execution
+
+## License
+
+The application code is licensed under the [MIT License](LICENSE).
+
+The AI models have their own licences and notices. Check the linked model repositories before redistributing model files or using them commercially. Model training-data terms may be separate from the model licence.
+
+---
+
+<p align="center">
+  Made as an open-source project.
+</p>
