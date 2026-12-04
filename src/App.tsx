@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { exportPng } from "./cutout";
-import Editor, { type Edits } from "./Editor";
+import Editor, { DEFAULT_EDITS, type Edits } from "./Editor";
 import { ACCEPT, loadImage } from "./loadImage";
 
 type Device = "webgpu" | "wasm";
@@ -14,8 +14,6 @@ const MAX_PIXELS = 40_000_000;
 const LIGHT_KEY = "remove_light";
 // Present while a run is in progress. Still there on load means the tab crashed.
 const RUNNING_KEY = "remove_running";
-// The larger light model is opt-in, and switched off again if it fails.
-const HQ_KEY = "remove_hq";
 
 function readFlag(key: string) {
   try { return localStorage.getItem(key) === "1"; } catch { return false; }
@@ -45,16 +43,16 @@ export default function App() {
   const inputRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<File | null>(null);
   const sourceUrlRef = useRef("");
-  // Whether the current worker was asked for the larger light model.
-  const hqRef = useRef(readFlag(HQ_KEY));
+  // Whether the current run feeds the AI a brightened copy.
+  const brightRef = useRef(false);
   // Bumped on every new run, cancel or image change so late results are ignored.
   const jobRef = useRef(0);
   const [file, setFile] = useState<File | null>(null);
   const [sourceUrl, setSourceUrl] = useState("");
   const [cutout, setCutout] = useState<{ original: ImageBitmap; mask: ImageBitmap } | null>(null);
-  const [edits, setEdits] = useState<Edits>({ strength: 0, strokes: [] });
+  const [edits, setEdits] = useState<Edits>(DEFAULT_EDITS);
   const [saving, setSaving] = useState(false);
-  const [hqDone, setHqDone] = useState(false);
+  const [brightened, setBrightened] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [status, setStatus] = useState("Ready when you are");
@@ -73,7 +71,6 @@ export default function App() {
         setProgress(typeof message.progress === "number" ? Math.max(0, Math.min(100, message.progress)) : 0);
       } else if (message.type === "error") {
         writeFlag(RUNNING_KEY, false);
-        dropHq();
         // A fresh worker releases the memory held by the failed run.
         restartWorker();
         fail(message.message, "Processing stopped");
@@ -86,15 +83,9 @@ export default function App() {
     worker.onerror = (event) => {
       event.preventDefault();
       writeFlag(RUNNING_KEY, false);
-      dropHq();
       restartWorker();
       fail("The AI engine stopped unexpectedly. Please try again, or use a smaller image.", "Processing stopped");
     };
-  }
-
-  function dropHq() {
-    hqRef.current = false;
-    writeFlag(HQ_KEY, false);
   }
 
   function discardCutout() {
@@ -103,7 +94,7 @@ export default function App() {
       current?.mask.close();
       return null;
     });
-    setEdits({ strength: 0, strokes: [] });
+    setEdits(DEFAULT_EDITS);
   }
 
   function restartWorker() {
@@ -123,7 +114,6 @@ export default function App() {
     if (readFlag(RUNNING_KEY)) {
       writeFlag(RUNNING_KEY, false);
       writeFlag(LIGHT_KEY, true);
-      dropHq();
       setError("The last run closed the page, probably out of memory. This device will now use the light model. Please try again.");
     }
     // A normal reload or close is not a crash.
@@ -160,9 +150,7 @@ export default function App() {
       }
       setCutout({ original, mask });
       writeFlag(RUNNING_KEY, false);
-      const usedHq = message.device === "wasm" && hqRef.current;
-      writeFlag(HQ_KEY, usedHq);
-      setHqDone(usedHq);
+      setBrightened(brightRef.current);
       setDevice(message.device);
       setStatus(`Done · ${message.width.toLocaleString()} × ${message.height.toLocaleString()}`);
       setProgress(100);
@@ -199,13 +187,9 @@ export default function App() {
     setStatus("Image ready · original resolution will be preserved");
   }
 
-  async function processImage(hq = readFlag(HQ_KEY)) {
+  async function processImage(brighten = false) {
     if (!file || !workerRef.current || busy) return;
-    // A worker keeps its loaded model, so changing quality needs a new one.
-    if (hq !== hqRef.current) {
-      hqRef.current = hq;
-      restartWorker();
-    }
+    brightRef.current = brighten;
     discardCutout();
     setDevice(null);
     const job = ++jobRef.current;
@@ -222,7 +206,7 @@ export default function App() {
         throw new Error("This image is very large. Please use an image under 40 megapixels for reliable browser memory usage.");
       }
       writeFlag(RUNNING_KEY, true);
-      workerRef.current.postMessage({ file, light: prefersLightModel(), hq });
+      workerRef.current.postMessage({ file, light: prefersLightModel(), brighten });
       setStatus("Starting the AI model…");
     } catch (cause) {
       if (job !== jobRef.current) return;
@@ -232,7 +216,6 @@ export default function App() {
 
   function cancelProcessing() {
     jobRef.current += 1;
-    hqRef.current = readFlag(HQ_KEY);
     writeFlag(RUNNING_KEY, false);
     restartWorker();
     setBusy(false);
@@ -260,7 +243,7 @@ export default function App() {
     setSaving(true);
     setError("");
     try {
-      const blob = await exportPng(cutout.original, cutout.mask, edits.strength, edits.strokes);
+      const blob = await exportPng(cutout.original, cutout.mask, edits, edits.strokes);
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
@@ -349,9 +332,11 @@ export default function App() {
             )}
           </div>
 
-          {cutout && device === "wasm" && !hqDone && (
+          {cutout && (
             <div className="quality">
-              <button className="button-quiet" type="button" onClick={() => processImage(true)}>Try higher quality (88 MB download)</button>
+              <button className="button-quiet" type="button" onClick={() => processImage(!brightened)}>
+                {brightened ? "Retry without brightening" : "Retry with brighter AI input"}
+              </button>
             </div>
           )}
 
@@ -367,7 +352,7 @@ export default function App() {
           <div className="processing-status" role="status" aria-live="polite">
             <span className={busy ? "status-pulse active" : "status-pulse"} />
             <span>{status}</span>
-            {device && !busy && <span className="device-chip">{device === "webgpu" ? "WEBGPU" : hqDone ? "LIGHT MODEL HQ" : "LIGHT MODEL"}</span>}
+            {device && !busy && <span className="device-chip">{device === "webgpu" ? "WEBGPU" : "LIGHT MODEL"}{brightened ? " · BRIGHT" : ""}</span>}
           </div>
           {busy && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}
           {error && <div className="error-message" role="alert">{error}</div>}

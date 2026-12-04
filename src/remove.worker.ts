@@ -8,7 +8,7 @@ const MAX_INPUT_SIDE = 1536;
 
 type Device = "webgpu" | "wasm";
 type Runtime = { model: any; processor: any; device: Device };
-type WorkerInput = { file: File; light: boolean; hq: boolean };
+type WorkerInput = { file: File; light: boolean; brighten: boolean };
 type WorkerOutput =
   | { type: "status"; message: string; progress?: number }
   | { type: "done"; mask: Blob; width: number; height: number; device: Device; gpuFailed: boolean }
@@ -49,11 +49,13 @@ async function loadWebGpuRuntime(): Promise<Runtime> {
 
 // Small model for phones and devices without a usable GPU. BiRefNet on CPU needs
 // far more memory than a browser tab is allowed, which reloads the page.
-async function loadLightRuntime(hq: boolean): Promise<Runtime> {
+async function loadLightRuntime(): Promise<Runtime> {
+  // Remove the larger file that an earlier version offered.
+  await forgetCached(LIGHT_MODEL_ID, "model_fp16");
   report("Preparing the light model…");
   const segment = await (pipeline as any)("background-removal", LIGHT_MODEL_ID, {
     device: "wasm",
-    dtype: hq ? "fp16" : "q8",
+    dtype: "q8",
     // Trade a little speed for a lower memory peak.
     session_options: { enableCpuMemArena: false, enableMemPattern: false },
     progress_callback: progressMessage
@@ -77,7 +79,7 @@ async function canUseWebGpu(): Promise<boolean> {
 
 let webGpuDisabled = false;
 
-function getRuntime(light: boolean, hq: boolean): Promise<Runtime> {
+function getRuntime(light: boolean): Promise<Runtime> {
   if (!runtimePromise) {
     runtimePromise = (async () => {
       if (!light && !webGpuDisabled && (await canUseWebGpu())) {
@@ -90,7 +92,7 @@ function getRuntime(light: boolean, hq: boolean): Promise<Runtime> {
           report("WebGPU unavailable on this device. Switching to the light model…");
         }
       }
-      return loadLightRuntime(hq);
+      return loadLightRuntime();
     })().catch((error) => {
       runtimePromise = null;
       throw error;
@@ -100,13 +102,23 @@ function getRuntime(light: boolean, hq: boolean): Promise<Runtime> {
 }
 
 // Both models work at about 1024px, so a full-size copy only wastes memory.
-async function readImage(file: File) {
+async function readImage(file: File, brighten: boolean) {
   const bitmap = await createImageBitmap(file);
   const { width, height } = bitmap;
   const scale = Math.min(1, MAX_INPUT_SIDE / Math.max(width, height));
   const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
-  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const context = canvas.getContext("2d")!;
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
+  if (brighten) {
+    // Lift shadows so dark clothing stands out from a dark background. AI input only.
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+    const table = Array.from({ length: 256 }, (_, v) => Math.round(255 * (v / 255) ** 0.6));
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      for (let c = 0; c < 3; c++) pixels.data[i + c] = table[pixels.data[i + c]];
+    }
+    context.putImageData(pixels, 0, 0);
+  }
   const image = await RawImage.fromBlob(await canvas.convertToBlob());
   return { image, width, height };
 }
@@ -143,12 +155,12 @@ async function predictMask(runtime: Runtime, image: RawImage): Promise<Blob> {
 }
 
 self.onmessage = async (event: MessageEvent<WorkerInput>) => {
-  const { file, light, hq } = event.data;
+  const { file, light, brighten } = event.data;
   try {
     report("Loading the AI model…");
-    let runtime = await getRuntime(light, hq);
+    let runtime = await getRuntime(light);
     report("Preparing your image…");
-    const { image, width, height } = await readImage(file);
+    const { image, width, height } = await readImage(file, brighten);
     report("Removing the background…");
     let mask: Blob;
     try {
@@ -162,12 +174,10 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
       await runtime.model.dispose?.().catch(() => {});
       await forgetCached(WEBGPU_MODEL_ID);
       report("GPU processing failed. Switching to the light model…");
-      runtime = await getRuntime(true, hq);
+      runtime = await getRuntime(true);
       report("Removing the background on CPU…");
       mask = await predictMask(runtime, image);
     }
-    // Only after the larger model has really worked is the small one removed.
-    if (runtime.device === "wasm" && hq) await forgetCached(LIGHT_MODEL_ID, "model_quantized");
     self.postMessage({
       type: "done",
       mask,

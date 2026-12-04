@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { compose, drawBase, type Stroke } from "./cutout";
+import { compose, drawBase, type MaskOptions, type Stroke } from "./cutout";
 
 // The on-screen copy is capped to stay responsive; the export is always full size.
 const PREVIEW_SIDE = 1400;
 
-export type Edits = { strength: number; strokes: Stroke[] };
+export type Edits = MaskOptions & { strokes: Stroke[] };
+export const DEFAULT_EDITS: Edits = { strength: 0, clean: true, sharpen: true, strokes: [] };
 type Tool = "move" | "erase" | "restore";
 
 type Props = {
@@ -35,9 +36,9 @@ export default function Editor({ original, mask, background, edits, onChange }: 
     base.width = width;
     base.height = height;
     baseRef.current = base;
-    drawBase(base, original, mask, edits.strength);
+    drawBase(base, original, mask, edits);
     redraw(edits.strokes);
-  }, [original, mask, edits.strength]);
+  }, [original, mask, edits.strength, edits.clean, edits.sharpen]);
 
   useEffect(() => redraw(edits.strokes), [edits.strokes]);
 
@@ -96,7 +97,12 @@ export default function Editor({ original, mask, background, edits, onChange }: 
           <button key={value} type="button" aria-pressed={tool === value} className={tool === value ? "selected" : ""} onClick={() => setTool(value)}>{label}</button>
         ))}
         <button type="button" disabled={!edits.strokes.length} onClick={() => onChange({ ...edits, strokes: edits.strokes.slice(0, -1) })}>Undo</button>
-        <button type="button" disabled={!edits.strokes.length && !edits.strength} onClick={() => onChange({ strength: 0, strokes: [] })}>Reset</button>
+        <button type="button" disabled={!edits.strokes.length && !edits.strength && edits.clean && edits.sharpen} onClick={() => onChange(DEFAULT_EDITS)}>Reset</button>
+      </div>
+
+      <div className="preview-options" aria-label="Edge settings">
+        <button type="button" aria-pressed={edits.clean} className={edits.clean ? "selected" : ""} onClick={() => onChange({ ...edits, clean: !edits.clean })}>Clean haze</button>
+        <button type="button" aria-pressed={edits.sharpen} className={edits.sharpen ? "selected" : ""} onClick={() => onChange({ ...edits, sharpen: !edits.sharpen })}>Sharpen edges</button>
       </div>
 
       {tool !== "move" && (

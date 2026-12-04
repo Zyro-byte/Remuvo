@@ -1,3 +1,9 @@
+import { cleanAlpha, snapToEdges } from "./refine";
+
+// Edge snapping runs at this size to keep memory use low.
+const SNAP_SIDE = 1536;
+
+export type MaskOptions = { strength: number; clean: boolean; sharpen: boolean };
 export type Point = { x: number; y: number };
 export type Stroke = { mode: "erase" | "restore"; size: number; points: Point[] };
 
@@ -24,22 +30,44 @@ function sizedCanvas(width: number, height: number) {
   return canvas;
 }
 
+function snappedMask(original: ImageBitmap, mask: ImageBitmap) {
+  const scale = Math.min(1, SNAP_SIDE / Math.max(original.width, original.height));
+  const width = Math.max(1, Math.round(original.width * scale));
+  const height = Math.max(1, Math.round(original.height * scale));
+  const photo = sizedCanvas(width, height);
+  context2d(photo).drawImage(original, 0, 0, width, height);
+  const result = sizedCanvas(width, height);
+  const context = context2d(result);
+  context.imageSmoothingQuality = "high";
+  context.drawImage(mask, 0, 0, width, height);
+  const data = context.getImageData(0, 0, width, height);
+  snapToEdges(context2d(photo).getImageData(0, 0, width, height).data, data.data, width, height);
+  context.putImageData(data, 0, 0);
+  photo.width = photo.height = 0;
+  return result;
+}
+
 /** The photo with the adjusted AI mask applied, before any brush strokes. */
-export function drawBase(target: HTMLCanvasElement, original: ImageBitmap, mask: ImageBitmap, strength: number) {
+export function drawBase(target: HTMLCanvasElement, original: ImageBitmap, mask: ImageBitmap, options: MaskOptions) {
   const { width, height } = target;
   const context = context2d(target);
   context.clearRect(0, 0, width, height);
   context.drawImage(original, 0, 0, width, height);
   const image = context.getImageData(0, 0, width, height);
 
+  const snapped = options.sharpen ? snappedMask(original, mask) : null;
   const maskCanvas = sizedCanvas(width, height);
   const maskContext = context2d(maskCanvas);
   maskContext.imageSmoothingQuality = "high";
-  maskContext.drawImage(mask, 0, 0, width, height);
+  maskContext.drawImage(snapped ?? mask, 0, 0, width, height);
   const alpha = maskContext.getImageData(0, 0, width, height).data;
   maskCanvas.width = maskCanvas.height = 0; // Release the memory early (matters on iOS).
+  if (snapped) snapped.width = snapped.height = 0;
 
-  const table = Array.from({ length: 256 }, (_, value) => adjustAlpha(value, strength));
+  const table = Array.from({ length: 256 }, (_, value) => {
+    const adjusted = adjustAlpha(value, options.strength);
+    return options.clean ? cleanAlpha(adjusted) : adjusted;
+  });
   for (let i = 0; i < image.data.length; i += 4) {
     // Multiply so pixels that were already transparent stay transparent.
     image.data[i + 3] = Math.round((image.data[i + 3] * table[alpha[i]]) / 255);
@@ -82,9 +110,9 @@ export function compose(target: HTMLCanvasElement, base: HTMLCanvasElement, orig
 }
 
 /** Renders the final PNG at the original size. */
-export async function exportPng(original: ImageBitmap, mask: ImageBitmap, strength: number, strokes: Stroke[]) {
+export async function exportPng(original: ImageBitmap, mask: ImageBitmap, options: MaskOptions, strokes: Stroke[]) {
   const base = sizedCanvas(original.width, original.height);
-  drawBase(base, original, mask, strength);
+  drawBase(base, original, mask, options);
   const target = sizedCanvas(original.width, original.height);
   compose(target, base, original, strokes);
   base.width = base.height = 0;
