@@ -5,7 +5,7 @@ import { compose, drawBase, type MaskOptions, type Stroke } from "./cutout";
 const PREVIEW_SIDE = 1400;
 
 export type Edits = MaskOptions & { strokes: Stroke[] };
-export const DEFAULT_EDITS: Edits = { strength: 0, clean: true, sharpen: true, strokes: [] };
+export const DEFAULT_EDITS: Edits = { strength: 0, solid: true, sharpen: true, strokes: [] };
 type Tool = "move" | "erase" | "restore";
 
 type Props = {
@@ -38,7 +38,7 @@ export default function Editor({ original, mask, background, edits, onChange }: 
     baseRef.current = base;
     drawBase(base, original, mask, edits);
     redraw(edits.strokes);
-  }, [original, mask, edits.strength, edits.clean, edits.sharpen]);
+  }, [original, mask, edits.strength, edits.solid, edits.sharpen]);
 
   useEffect(() => redraw(edits.strokes), [edits.strokes]);
 
@@ -97,11 +97,11 @@ export default function Editor({ original, mask, background, edits, onChange }: 
           <button key={value} type="button" aria-pressed={tool === value} className={tool === value ? "selected" : ""} onClick={() => setTool(value)}>{label}</button>
         ))}
         <button type="button" disabled={!edits.strokes.length} onClick={() => onChange({ ...edits, strokes: edits.strokes.slice(0, -1) })}>Undo</button>
-        <button type="button" disabled={!edits.strokes.length && !edits.strength && edits.clean && edits.sharpen} onClick={() => onChange(DEFAULT_EDITS)}>Reset</button>
+        <button type="button" disabled={!edits.strokes.length && !edits.strength && edits.solid && edits.sharpen} onClick={() => onChange(DEFAULT_EDITS)}>Reset</button>
       </div>
 
       <div className="preview-options" aria-label="Edge settings">
-        <button type="button" aria-pressed={edits.clean} className={edits.clean ? "selected" : ""} onClick={() => onChange({ ...edits, clean: !edits.clean })}>Clean haze</button>
+        <button type="button" aria-pressed={edits.solid} className={edits.solid ? "selected" : ""} onClick={() => onChange({ ...edits, solid: !edits.solid })}>Solid cutout</button>
         <button type="button" aria-pressed={edits.sharpen} className={edits.sharpen ? "selected" : ""} onClick={() => onChange({ ...edits, sharpen: !edits.sharpen })}>Sharpen edges</button>
       </div>
 
@@ -112,7 +112,7 @@ export default function Editor({ original, mask, background, edits, onChange }: 
         </label>
       )}
       <label className="slider">
-        <span>Faint areas: remove ↔ make solid</span>
+        <span>Cutout: keep less ↔ keep more</span>
         <input type="range" min={-100} max={100} step={5} value={edits.strength} onChange={(event) => onChange({ ...edits, strength: Number(event.target.value) })} />
       </label>
     </div>

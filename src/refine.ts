@@ -1,8 +1,15 @@
 // Edge tools that work on the AI mask only. The photo's colours are never changed.
 
-/** Clears faint haze and makes nearly solid pixels fully solid. Input and output: 0 to 255. */
-export function cleanAlpha(value: number) {
-  const t = Math.min(1, Math.max(0, (value / 255 - 0.12) / (0.85 - 0.12)));
+// Alpha at which a pixel counts as part of the subject. Below one half so that
+// dark clothing the model is unsure about is kept.
+const SOLID_THRESHOLD = 0.35;
+
+/**
+ * Makes every pixel fully solid or fully clear, apart from a very narrow ramp
+ * that stops the outline looking jagged. Input and output: 0 to 255.
+ */
+export function solidAlpha(value: number) {
+  const t = Math.min(1, Math.max(0, (value / 255 - (SOLID_THRESHOLD - 0.04)) / 0.08));
   return t * t * (3 - 2 * t) * 255;
 }
 

@@ -1,9 +1,9 @@
-import { cleanAlpha, snapToEdges } from "./refine";
+import { snapToEdges, solidAlpha } from "./refine";
 
 // Edge snapping runs at this size to keep memory use low.
 const SNAP_SIDE = 1536;
 
-export type MaskOptions = { strength: number; clean: boolean; sharpen: boolean };
+export type MaskOptions = { strength: number; solid: boolean; sharpen: boolean };
 export type Point = { x: number; y: number };
 export type Stroke = { mode: "erase" | "restore"; size: number; points: Point[] };
 
@@ -66,7 +66,7 @@ export function drawBase(target: HTMLCanvasElement, original: ImageBitmap, mask:
 
   const table = Array.from({ length: 256 }, (_, value) => {
     const adjusted = adjustAlpha(value, options.strength);
-    return options.clean ? cleanAlpha(adjusted) : adjusted;
+    return options.solid ? solidAlpha(adjusted) : adjusted;
   });
   for (let i = 0; i < image.data.length; i += 4) {
     // Multiply so pixels that were already transparent stay transparent.
