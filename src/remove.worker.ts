@@ -69,7 +69,7 @@ async function load(tier: Tier): Promise<Runtime> {
     AutoModel.from_pretrained(id, {
       revision,
       device,
-      dtype: tier === 0 ? "fp32" : "fp16",
+      dtype: "fp16",
       ...(tier === 0 ? { model_file_name: "model_fp16" } : {}),
       session_options,
       progress_callback
@@ -108,9 +108,16 @@ async function readImage(file: File, brighten: boolean) {
   const { width, height } = bitmap;
   const scale = Math.min(1, MAX_INPUT_SIDE / Math.max(width, height));
   const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
-  const context = canvas.getContext("2d")!;
-  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
+  const context = canvas.getContext("2d");
+  if (!context) {
+    bitmap.close();
+    throw new Error("Your browser could not create an image canvas.");
+  }
+  try {
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  } finally {
+    bitmap.close();
+  }
   if (brighten) {
     // Lift shadows so dark clothing stands out from a dark background. AI input only.
     const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
