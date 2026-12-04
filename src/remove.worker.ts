@@ -1,16 +1,17 @@
 /// <reference lib="webworker" />
 
-import { AutoModel, AutoProcessor, RawImage, env } from "@huggingface/transformers";
+import { AutoModel, AutoProcessor, RawImage, env, pipeline } from "@huggingface/transformers";
 
 const WEBGPU_MODEL_ID = "wonfy/BiRefNet_lite-ONNX-webgpu";
-const WASM_MODEL_ID = "onnx-community/BiRefNet_lite-ONNX";
+const LIGHT_MODEL_ID = "onnx-community/ormbg-ONNX";
+const MAX_INPUT_SIDE = 1536;
 
 type Device = "webgpu" | "wasm";
 type Runtime = { model: any; processor: any; device: Device };
-type WorkerInput = { file: File };
+type WorkerInput = { file: File; light: boolean };
 type WorkerOutput =
   | { type: "status"; message: string; progress?: number }
-  | { type: "done"; mask: Blob; width: number; height: number; device: Device }
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device; gpuFailed: boolean }
   | { type: "error"; message: string };
 
 let runtimePromise: Promise<Runtime> | null = null;
@@ -46,17 +47,18 @@ async function loadWebGpuRuntime(): Promise<Runtime> {
   return { model, processor, device: "webgpu" };
 }
 
-async function loadWasmRuntime(): Promise<Runtime> {
-  report("Loading CPU fallback model… this first download is larger.");
-  const [model, processor] = await Promise.all([
-    AutoModel.from_pretrained(WASM_MODEL_ID, {
-      device: "wasm",
-      dtype: "fp32",
-      progress_callback: progressMessage
-    } as never),
-    AutoProcessor.from_pretrained(WASM_MODEL_ID)
-  ]);
-  return { model, processor, device: "wasm" };
+// Small model for phones and devices without a usable GPU. BiRefNet on CPU needs
+// far more memory than a browser tab is allowed, which reloads the page.
+async function loadLightRuntime(): Promise<Runtime> {
+  report("Preparing the light model…");
+  const segment = await (pipeline as any)("background-removal", LIGHT_MODEL_ID, {
+    device: "wasm",
+    dtype: "q8",
+    // Trade a little speed for a lower memory peak.
+    session_options: { enableCpuMemArena: false, enableMemPattern: false },
+    progress_callback: progressMessage
+  });
+  return { model: segment, processor: null, device: "wasm" };
 }
 
 // The WebGPU graph is fp16, so the adapter must support shader-f16.
@@ -75,19 +77,20 @@ async function canUseWebGpu(): Promise<boolean> {
 
 let webGpuDisabled = false;
 
-function getRuntime(): Promise<Runtime> {
+function getRuntime(light: boolean): Promise<Runtime> {
   if (!runtimePromise) {
     runtimePromise = (async () => {
-      if (!webGpuDisabled && (await canUseWebGpu())) {
+      if (!light && !webGpuDisabled && (await canUseWebGpu())) {
         try {
           return await loadWebGpuRuntime();
         } catch (error) {
           console.warn("WebGPU model failed to load; trying WASM.", error);
           webGpuDisabled = true;
-          report("WebGPU unavailable on this device. Switching to CPU mode…");
+          await forgetGpuModel();
+          report("WebGPU unavailable on this device. Switching to the light model…");
         }
       }
-      return loadWasmRuntime();
+      return loadLightRuntime();
     })().catch((error) => {
       runtimePromise = null;
       throw error;
@@ -96,7 +99,36 @@ function getRuntime(): Promise<Runtime> {
   return runtimePromise;
 }
 
+// Both models work at about 1024px, so a full-size copy only wastes memory.
+async function readImage(file: File) {
+  const bitmap = await createImageBitmap(file);
+  const { width, height } = bitmap;
+  const scale = Math.min(1, MAX_INPUT_SIDE / Math.max(width, height));
+  const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const image = await RawImage.fromBlob(await canvas.convertToBlob());
+  return { image, width, height };
+}
+
+// Keep one model on the device: drop the GPU model once it has proved unusable.
+async function forgetGpuModel() {
+  try {
+    const cache = await caches.open("transformers-cache");
+    for (const request of await cache.keys()) {
+      if (request.url.includes(WEBGPU_MODEL_ID)) await cache.delete(request);
+    }
+  } catch {}
+}
+
 async function predictMask(runtime: Runtime, image: RawImage): Promise<Blob> {
+  if (runtime.device === "wasm") {
+    const result = await runtime.model(image);
+    const cutout = Array.isArray(result) ? result[0] : result;
+    const alpha = new Uint8ClampedArray(cutout.width * cutout.height);
+    for (let i = 0; i < alpha.length; i++) alpha[i] = cutout.data[i * cutout.channels + cutout.channels - 1];
+    return (await new RawImage(alpha, cutout.width, cutout.height, 1).toBlob()) as Blob;
+  }
   const { pixel_values } = await runtime.processor(image);
   let output: any;
   try {
@@ -111,12 +143,12 @@ async function predictMask(runtime: Runtime, image: RawImage): Promise<Blob> {
 }
 
 self.onmessage = async (event: MessageEvent<WorkerInput>) => {
-  const { file } = event.data;
+  const { file, light } = event.data;
   try {
-    report("Loading BiRefNet Lite…");
-    let runtime = await getRuntime();
+    report("Loading the AI model…");
+    let runtime = await getRuntime(light);
     report("Preparing your image…");
-    const image = await RawImage.fromBlob(file);
+    const { image, width, height } = await readImage(file);
     report("Removing the background…");
     let mask: Blob;
     try {
@@ -128,21 +160,29 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
       webGpuDisabled = true;
       runtimePromise = null;
       await runtime.model.dispose?.().catch(() => {});
-      report("GPU processing failed. Switching to CPU mode…");
-      runtime = await getRuntime();
+      await forgetGpuModel();
+      report("GPU processing failed. Switching to the light model…");
+      runtime = await getRuntime(true);
       report("Removing the background on CPU…");
       mask = await predictMask(runtime, image);
     }
     self.postMessage({
       type: "done",
       mask,
-      width: image.width,
-      height: image.height,
-      device: runtime.device
+      width,
+      height,
+      device: runtime.device,
+      gpuFailed: webGpuDisabled
     } satisfies WorkerOutput);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    self.postMessage({ type: "error", message: `Could not remove this background: ${message}` } satisfies WorkerOutput);
+    const outOfMemory = /bad_alloc|out of memory|memory allocation|ERROR_CODE: 6/i.test(message);
+    self.postMessage({
+      type: "error",
+      message: outOfMemory
+        ? "This device ran out of memory. Close other tabs and apps, then try again."
+        : `Could not remove this background: ${message}`
+    } satisfies WorkerOutput);
   }
 };
 

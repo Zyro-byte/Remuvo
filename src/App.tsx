@@ -5,9 +5,26 @@ type Device = "webgpu" | "wasm";
 type WorkerMessage =
   | { type: "status"; message: string; progress?: number }
   | { type: "error"; message: string }
-  | { type: "done"; mask: Blob; width: number; height: number; device: Device };
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device; gpuFailed: boolean };
 
 const MAX_PIXELS = 40_000_000;
+// Set once a device needs the light model, so it only ever keeps that one.
+const LIGHT_KEY = "remove_light";
+// Present while a run is in progress. Still there on load means the tab crashed.
+const RUNNING_KEY = "remove_running";
+
+function readFlag(key: string) {
+  try { return localStorage.getItem(key) === "1"; } catch { return false; }
+}
+function writeFlag(key: string, on: boolean) {
+  try { if (on) localStorage.setItem(key, "1"); else localStorage.removeItem(key); } catch {}
+}
+function prefersLightModel() {
+  const phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+    || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  return phone || (memory !== undefined && memory <= 4) || readFlag(LIGHT_KEY);
+}
 
 function Icon({ name }: { name: "upload" | "sparkles" | "download" | "refresh" }) {
   const paths: Record<string, ReactNode> = {
@@ -47,14 +64,19 @@ export default function App() {
         setStatus(message.message);
         setProgress(typeof message.progress === "number" ? Math.max(0, Math.min(100, message.progress)) : 0);
       } else if (message.type === "error") {
+        writeFlag(RUNNING_KEY, false);
+        // A fresh worker releases the memory held by the failed run.
+        restartWorker();
         fail(message.message, "Processing stopped");
       } else {
+        if (message.gpuFailed) writeFlag(LIGHT_KEY, true);
         void createExport(message, jobRef.current);
       }
     };
     // A crashed worker (failed script load, out of memory) never sends a message.
     worker.onerror = (event) => {
       event.preventDefault();
+      writeFlag(RUNNING_KEY, false);
       restartWorker();
       fail("The AI engine stopped unexpectedly. Please try again, or use a smaller image.", "Processing stopped");
     };
@@ -74,11 +96,22 @@ export default function App() {
 
   useEffect(() => {
     startWorker();
+    if (readFlag(RUNNING_KEY)) {
+      writeFlag(RUNNING_KEY, false);
+      writeFlag(LIGHT_KEY, true);
+      setError("The last run closed the page, probably out of memory. This device will now use the light model. Please try again.");
+    }
+    // A normal reload or close is not a crash.
+    const leaving = () => writeFlag(RUNNING_KEY, false);
+    window.addEventListener("pagehide", leaving);
+    // Ask the browser not to evict the downloaded model.
+    void navigator.storage?.persist?.().catch(() => {});
     // Stop the browser from opening a file dropped outside the drop area.
     const blockDrop = (event: DragEvent) => event.preventDefault();
     window.addEventListener("dragover", blockDrop);
     window.addEventListener("drop", blockDrop);
     return () => {
+      window.removeEventListener("pagehide", leaving);
       window.removeEventListener("dragover", blockDrop);
       window.removeEventListener("drop", blockDrop);
       workerRef.current?.terminate();
@@ -133,12 +166,14 @@ export default function App() {
       const nextUrl = URL.createObjectURL(blob);
       resultUrlRef.current = nextUrl;
       setResultUrl(nextUrl);
+      writeFlag(RUNNING_KEY, false);
       setDevice(message.device);
       setStatus(`Done · ${message.width.toLocaleString()} × ${message.height.toLocaleString()}`);
       setProgress(100);
       setBusy(false);
     } catch (cause) {
       if (job !== jobRef.current) return;
+      writeFlag(RUNNING_KEY, false);
       fail(cause instanceof Error ? cause.message : "Could not create the transparent PNG.", "Export failed");
     }
   }
@@ -185,8 +220,9 @@ export default function App() {
       if (pixels > MAX_PIXELS) {
         throw new Error("This image is very large. Please use an image under 40 megapixels for reliable browser memory usage.");
       }
-      workerRef.current.postMessage({ file });
-      setStatus("Starting BiRefNet Lite…");
+      writeFlag(RUNNING_KEY, true);
+      workerRef.current.postMessage({ file, light: prefersLightModel() });
+      setStatus("Starting the AI model…");
     } catch (cause) {
       if (job !== jobRef.current) return;
       fail(cause instanceof Error ? cause.message : "Could not read this image.", "Processing stopped");
@@ -195,6 +231,7 @@ export default function App() {
 
   function cancelProcessing() {
     jobRef.current += 1;
+    writeFlag(RUNNING_KEY, false);
     restartWorker();
     setBusy(false);
     setProgress(0);
@@ -314,7 +351,7 @@ export default function App() {
           <div className="processing-status" role="status" aria-live="polite">
             <span className={busy ? "status-pulse active" : "status-pulse"} />
             <span>{status}</span>
-            {device && !busy && <span className="device-chip">{device === "webgpu" ? "WEBGPU" : "WASM CPU"}</span>}
+            {device && !busy && <span className="device-chip">{device === "webgpu" ? "WEBGPU" : "LIGHT MODEL"}</span>}
           </div>
           {busy && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}
           {error && <div className="error-message" role="alert">{error}</div>}

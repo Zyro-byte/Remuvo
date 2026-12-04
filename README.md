@@ -7,7 +7,7 @@ A free, open-source background remover inspired by the simplicity of remove.bg. 
 - React, Vite and TypeScript interface.
 - BiRefNet Lite inference in a dedicated Web Worker.
 - WebGPU-first inference using an ONNX graph adapted for browser WebGPU.
-- WASM/CPU fallback for browsers without working WebGPU.
+- Light CPU model for phones and browsers without working WebGPU.
 - Original-resolution transparent PNG export.
 - Drag-and-drop and file picker.
 - PNG, JPEG, WebP, GIF (first frame), BMP, AVIF, SVG and ICO input; HEIC and TIFF where the browser can decode them (such as Safari).
@@ -18,9 +18,9 @@ A free, open-source background remover inspired by the simplicity of remove.bg. 
 
 The preferred WebGPU model is [wonfy/BiRefNet_lite-ONNX-webgpu](https://huggingface.co/wonfy/BiRefNet_lite-ONNX-webgpu). It uses the BiRefNet Lite weights in a graph adapted for browser WebGPU. Its FP16 model file is approximately 123 MB. The code loads it with Transformers.js using the model card's documented model_file_name configuration.
 
-The fallback is [onnx-community/BiRefNet_lite-ONNX](https://huggingface.co/onnx-community/BiRefNet_lite-ONNX), which runs through ONNX Runtime Web's WASM backend. CPU inference can be substantially slower and use more memory.
+Phones, low-memory devices and browsers without a usable GPU use [onnx-community/ormbg-ONNX](https://huggingface.co/onnx-community/ormbg-ONNX) (Apache-2.0, about 44 MB quantized) on the CPU. It is aimed at photos of people and is weaker on other subjects.
 
-Model files are downloaded on first use and cached by the browser/runtime where supported. The first visit therefore requires a significant download. Model weights are not committed to this repository.
+Each model is downloaded from Hugging Face on first use and kept in the browser's cache for this site. Model weights are not committed to this repository.
 
 ## Run locally
 
