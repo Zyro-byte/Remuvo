@@ -10,6 +10,8 @@ A free, open-source background remover inspired by the simplicity of remove.bg. 
 - Light CPU model for phones and browsers without working WebGPU.
 - Original-resolution transparent PNG export.
 - Drag-and-drop and file picker.
+- Erase and restore brushes, undo, and a faint-area strength slider.
+- Optional higher-quality light model (about 88 MB).
 - PNG, JPEG, WebP, GIF (first frame), BMP, AVIF, SVG and ICO input; HEIC and TIFF where the browser can decode them (such as Safari).
 - Local preview and download; no account or watermark.
 - Vercel static deployment configuration.

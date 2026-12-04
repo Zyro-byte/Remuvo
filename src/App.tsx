@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { exportPng } from "./cutout";
+import Editor, { type Edits } from "./Editor";
 import { ACCEPT, loadImage } from "./loadImage";
 
 type Device = "webgpu" | "wasm";
@@ -12,6 +14,8 @@ const MAX_PIXELS = 40_000_000;
 const LIGHT_KEY = "remove_light";
 // Present while a run is in progress. Still there on load means the tab crashed.
 const RUNNING_KEY = "remove_running";
+// The larger light model is opt-in, and switched off again if it fails.
+const HQ_KEY = "remove_hq";
 
 function readFlag(key: string) {
   try { return localStorage.getItem(key) === "1"; } catch { return false; }
@@ -41,12 +45,16 @@ export default function App() {
   const inputRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<File | null>(null);
   const sourceUrlRef = useRef("");
-  const resultUrlRef = useRef("");
+  // Whether the current worker was asked for the larger light model.
+  const hqRef = useRef(readFlag(HQ_KEY));
   // Bumped on every new run, cancel or image change so late results are ignored.
   const jobRef = useRef(0);
   const [file, setFile] = useState<File | null>(null);
   const [sourceUrl, setSourceUrl] = useState("");
-  const [resultUrl, setResultUrl] = useState("");
+  const [cutout, setCutout] = useState<{ original: ImageBitmap; mask: ImageBitmap } | null>(null);
+  const [edits, setEdits] = useState<Edits>({ strength: 0, strokes: [] });
+  const [saving, setSaving] = useState(false);
+  const [hqDone, setHqDone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [status, setStatus] = useState("Ready when you are");
@@ -65,21 +73,37 @@ export default function App() {
         setProgress(typeof message.progress === "number" ? Math.max(0, Math.min(100, message.progress)) : 0);
       } else if (message.type === "error") {
         writeFlag(RUNNING_KEY, false);
+        dropHq();
         // A fresh worker releases the memory held by the failed run.
         restartWorker();
         fail(message.message, "Processing stopped");
       } else {
         if (message.gpuFailed) writeFlag(LIGHT_KEY, true);
-        void createExport(message, jobRef.current);
+        void showResult(message, jobRef.current);
       }
     };
     // A crashed worker (failed script load, out of memory) never sends a message.
     worker.onerror = (event) => {
       event.preventDefault();
       writeFlag(RUNNING_KEY, false);
+      dropHq();
       restartWorker();
       fail("The AI engine stopped unexpectedly. Please try again, or use a smaller image.", "Processing stopped");
     };
+  }
+
+  function dropHq() {
+    hqRef.current = false;
+    writeFlag(HQ_KEY, false);
+  }
+
+  function discardCutout() {
+    setCutout((current) => {
+      current?.original.close();
+      current?.mask.close();
+      return null;
+    });
+    setEdits({ strength: 0, strokes: [] });
   }
 
   function restartWorker() {
@@ -99,6 +123,7 @@ export default function App() {
     if (readFlag(RUNNING_KEY)) {
       writeFlag(RUNNING_KEY, false);
       writeFlag(LIGHT_KEY, true);
+      dropHq();
       setError("The last run closed the page, probably out of memory. This device will now use the light model. Please try again.");
     }
     // A normal reload or close is not a crash.
@@ -117,56 +142,27 @@ export default function App() {
       workerRef.current?.terminate();
       workerRef.current = null;
       if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
-      if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
     };
   }, []);
 
-  async function createExport(message: Extract<WorkerMessage, { type: "done" }>, job: number) {
+  async function showResult(message: Extract<WorkerMessage, { type: "done" }>, job: number) {
     const currentFile = fileRef.current;
     if (!currentFile) {
       setBusy(false);
       return;
     }
     try {
-      setStatus("Building your transparent PNG…");
-      const [original, mask] = await Promise.all([
-        createImageBitmap(currentFile),
-        createImageBitmap(message.mask)
-      ]);
-      const canvas = document.createElement("canvas");
-      canvas.width = original.width;
-      canvas.height = original.height;
-      const context = canvas.getContext("2d", { willReadFrequently: true });
-      if (!context) throw new Error("Your browser could not create an image canvas.");
-      context.drawImage(original, 0, 0);
-      const imageData = context.getImageData(0, 0, original.width, original.height);
-
-      const maskCanvas = document.createElement("canvas");
-      maskCanvas.width = original.width;
-      maskCanvas.height = original.height;
-      const maskContext = maskCanvas.getContext("2d", { willReadFrequently: true });
-      if (!maskContext) throw new Error("Your browser could not create a mask canvas.");
-      maskContext.imageSmoothingQuality = "high";
-      maskContext.drawImage(mask, 0, 0, original.width, original.height);
-      const maskData = maskContext.getImageData(0, 0, original.width, original.height).data;
-
-      for (let index = 0; index < imageData.data.length; index += 4) {
-        // Multiply so pixels that were already transparent stay transparent.
-        imageData.data[index + 3] = Math.round((imageData.data[index + 3] * maskData[index]) / 255);
+      const [original, mask] = await Promise.all([createImageBitmap(currentFile), createImageBitmap(message.mask)]);
+      if (job !== jobRef.current) {
+        original.close();
+        mask.close();
+        return;
       }
-      context.putImageData(imageData, 0, 0);
-      original.close();
-      mask.close();
-
-      const blob = await new Promise<Blob>((resolve, reject) => {
-        canvas.toBlob((value) => value ? resolve(value) : reject(new Error("PNG export failed.")), "image/png");
-      });
-      if (job !== jobRef.current) return;
-      if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
-      const nextUrl = URL.createObjectURL(blob);
-      resultUrlRef.current = nextUrl;
-      setResultUrl(nextUrl);
+      setCutout({ original, mask });
       writeFlag(RUNNING_KEY, false);
+      const usedHq = message.device === "wasm" && hqRef.current;
+      writeFlag(HQ_KEY, usedHq);
+      setHqDone(usedHq);
       setDevice(message.device);
       setStatus(`Done · ${message.width.toLocaleString()} × ${message.height.toLocaleString()}`);
       setProgress(100);
@@ -174,7 +170,7 @@ export default function App() {
     } catch (cause) {
       if (job !== jobRef.current) return;
       writeFlag(RUNNING_KEY, false);
-      fail(cause instanceof Error ? cause.message : "Could not create the transparent PNG.", "Export failed");
+      fail(cause instanceof Error ? cause.message : "Could not show the result.", "Processing stopped");
     }
   }
 
@@ -193,9 +189,7 @@ export default function App() {
     setError("");
     setDevice(null);
     setProgress(0);
-    setResultUrl("");
-    if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
-    resultUrlRef.current = "";
+    discardCutout();
     if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
     const nextUrl = URL.createObjectURL(nextFile);
     sourceUrlRef.current = nextUrl;
@@ -205,8 +199,15 @@ export default function App() {
     setStatus("Image ready · original resolution will be preserved");
   }
 
-  async function processImage() {
+  async function processImage(hq = readFlag(HQ_KEY)) {
     if (!file || !workerRef.current || busy) return;
+    // A worker keeps its loaded model, so changing quality needs a new one.
+    if (hq !== hqRef.current) {
+      hqRef.current = hq;
+      restartWorker();
+    }
+    discardCutout();
+    setDevice(null);
     const job = ++jobRef.current;
     setError("");
     setBusy(true);
@@ -221,7 +222,7 @@ export default function App() {
         throw new Error("This image is very large. Please use an image under 40 megapixels for reliable browser memory usage.");
       }
       writeFlag(RUNNING_KEY, true);
-      workerRef.current.postMessage({ file, light: prefersLightModel() });
+      workerRef.current.postMessage({ file, light: prefersLightModel(), hq });
       setStatus("Starting the AI model…");
     } catch (cause) {
       if (job !== jobRef.current) return;
@@ -231,6 +232,7 @@ export default function App() {
 
   function cancelProcessing() {
     jobRef.current += 1;
+    hqRef.current = readFlag(HQ_KEY);
     writeFlag(RUNNING_KEY, false);
     restartWorker();
     setBusy(false);
@@ -241,13 +243,11 @@ export default function App() {
   function clearImage() {
     jobRef.current += 1;
     if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
-    if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
     sourceUrlRef.current = "";
-    resultUrlRef.current = "";
+    discardCutout();
     fileRef.current = null;
     setFile(null);
     setSourceUrl("");
-    setResultUrl("");
     setError("");
     setDevice(null);
     setBusy(false);
@@ -255,14 +255,26 @@ export default function App() {
     setStatus("Ready when you are");
   }
 
-  function download() {
-    if (!resultUrl || !file) return;
-    const anchor = document.createElement("a");
-    anchor.href = resultUrl;
-    anchor.download = `${file.name.replace(/\.[^.]+$/, "")}-transparent.png`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
+  async function download() {
+    if (!cutout || !file || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      const blob = await exportPng(cutout.original, cutout.mask, edits.strength, edits.strokes);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${file.name.replace(/\.[^.]+$/, "")}-transparent.png`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      // Safari may still be reading the file right after the click.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "PNG export failed.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -306,20 +318,18 @@ export default function App() {
               <span className="drop-subtitle">or <u>browse files</u> from your device</span>
             </button>
           ) : (
-            <div className="preview-grid">
-              <div className="preview-panel">
-                <div className="preview-heading">Original</div>
-                <div className="preview-frame original-frame"><img src={sourceUrl} alt="Original image" /></div>
-                <div className="preview-meta">{file.name}</div>
-              </div>
-              <div className="preview-panel">
-                <div className="preview-heading">Transparent result</div>
-                <div className={`preview-frame result-frame ${previewMode}`}>
-                  {resultUrl ? <img src={resultUrl} alt="Image with background removed" /> : <div className="result-placeholder"><Icon name="sparkles" /><span>{busy ? "Working on your image…" : "Your result will appear here"}</span></div>}
+            <>
+              {cutout ? (
+                <Editor original={cutout.original} mask={cutout.mask} background={previewMode} edits={edits} onChange={setEdits} />
+              ) : (
+                <div className="preview-grid single">
+                  <div className="preview-panel">
+                    <div className="preview-frame original-frame"><img src={sourceUrl} alt="Original image" /></div>
+                    <div className="preview-meta">{file.name}</div>
+                  </div>
                 </div>
-                <div className="preview-meta">{resultUrl ? "Transparent PNG · original dimensions" : "Waiting for processing"}</div>
-              </div>
-            </div>
+              )}
+            </>
           )}
 
           <input ref={inputRef} type="file" accept={ACCEPT} hidden onChange={(event) => { chooseFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
@@ -330,16 +340,22 @@ export default function App() {
               : <button className="button-quiet" type="button" onClick={clearImage}><Icon name="refresh" /> Change image</button>)}
             {!file ? (
               <button className="button-primary" type="button" onClick={() => inputRef.current?.click()}><Icon name="upload" /> Choose an image</button>
-            ) : resultUrl ? (
-              <button className="button-primary" type="button" onClick={download}><Icon name="download" /> Download PNG</button>
+            ) : cutout ? (
+              <button className="button-primary" type="button" onClick={download} disabled={saving}><Icon name="download" /> {saving ? "Preparing PNG…" : "Download PNG"}</button>
             ) : (
-              <button className="button-primary" type="button" onClick={processImage} disabled={busy}>
+              <button className="button-primary" type="button" onClick={() => processImage()} disabled={busy}>
                 <Icon name="sparkles" /> {busy ? "Removing background…" : "Remove background"}
               </button>
             )}
           </div>
 
-          {file && resultUrl && (
+          {cutout && device === "wasm" && !hqDone && (
+            <div className="quality">
+              <button className="button-quiet" type="button" onClick={() => processImage(true)}>Try higher quality (88 MB download)</button>
+            </div>
+          )}
+
+          {cutout && (
             <div className="preview-options" aria-label="Preview background">
               <span>Preview background</span>
               <button type="button" className={previewMode === "checker" ? "selected" : ""} onClick={() => setPreviewMode("checker")}>Transparent</button>
@@ -351,7 +367,7 @@ export default function App() {
           <div className="processing-status" role="status" aria-live="polite">
             <span className={busy ? "status-pulse active" : "status-pulse"} />
             <span>{status}</span>
-            {device && !busy && <span className="device-chip">{device === "webgpu" ? "WEBGPU" : "LIGHT MODEL"}</span>}
+            {device && !busy && <span className="device-chip">{device === "webgpu" ? "WEBGPU" : hqDone ? "LIGHT MODEL HQ" : "LIGHT MODEL"}</span>}
           </div>
           {busy && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}
           {error && <div className="error-message" role="alert">{error}</div>}

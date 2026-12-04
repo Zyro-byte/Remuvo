@@ -1,0 +1,114 @@
+import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { compose, drawBase, type Stroke } from "./cutout";
+
+// The on-screen copy is capped to stay responsive; the export is always full size.
+const PREVIEW_SIDE = 1400;
+
+export type Edits = { strength: number; strokes: Stroke[] };
+type Tool = "move" | "erase" | "restore";
+
+type Props = {
+  original: ImageBitmap;
+  mask: ImageBitmap;
+  background: string;
+  edits: Edits;
+  onChange: (edits: Edits) => void;
+};
+
+export default function Editor({ original, mask, background, edits, onChange }: Props) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const baseRef = useRef<HTMLCanvasElement | null>(null);
+  const drawingRef = useRef<{ id: number; stroke: Stroke } | null>(null);
+  const [tool, setTool] = useState<Tool>("move");
+  const [brush, setBrush] = useState(40);
+
+  const scale = Math.min(1, PREVIEW_SIDE / Math.max(original.width, original.height));
+  const width = Math.max(1, Math.round(original.width * scale));
+  const height = Math.max(1, Math.round(original.height * scale));
+
+  function redraw(strokes: Stroke[]) {
+    if (canvasRef.current && baseRef.current) compose(canvasRef.current, baseRef.current, original, strokes);
+  }
+
+  useEffect(() => {
+    const base = baseRef.current ?? document.createElement("canvas");
+    base.width = width;
+    base.height = height;
+    baseRef.current = base;
+    drawBase(base, original, mask, edits.strength);
+    redraw(edits.strokes);
+  }, [original, mask, edits.strength]);
+
+  useEffect(() => redraw(edits.strokes), [edits.strokes]);
+
+  function pointAt(event: PointerEvent<HTMLCanvasElement>) {
+    const box = event.currentTarget.getBoundingClientRect();
+    return {
+      x: ((event.clientX - box.left) / box.width) * original.width,
+      y: ((event.clientY - box.top) / box.height) * original.height
+    };
+  }
+
+  function start(event: PointerEvent<HTMLCanvasElement>) {
+    if (tool === "move" || drawingRef.current) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const box = event.currentTarget.getBoundingClientRect();
+    // Brush size is chosen in screen pixels, stored in image pixels.
+    const size = brush * (original.width / box.width);
+    drawingRef.current = { id: event.pointerId, stroke: { mode: tool, size, points: [pointAt(event)] } };
+    redraw([...edits.strokes, drawingRef.current.stroke]);
+  }
+
+  function move(event: PointerEvent<HTMLCanvasElement>) {
+    const drawing = drawingRef.current;
+    if (!drawing || drawing.id !== event.pointerId) return;
+    drawing.stroke.points.push(pointAt(event));
+    redraw([...edits.strokes, drawing.stroke]);
+  }
+
+  function end(event: PointerEvent<HTMLCanvasElement>) {
+    const drawing = drawingRef.current;
+    if (!drawing || drawing.id !== event.pointerId) return;
+    drawingRef.current = null;
+    onChange({ ...edits, strokes: [...edits.strokes, drawing.stroke] });
+  }
+
+  const tools: [Tool, string][] = [["move", "Scroll"], ["erase", "Erase"], ["restore", "Restore"]];
+
+  return (
+    <div className="editor">
+      <div className={`edit-frame result-frame ${background}`}>
+        <canvas
+          ref={canvasRef}
+          width={width}
+          height={height}
+          className={tool === "move" ? "" : "painting"}
+          aria-label="Image with background removed"
+          onPointerDown={start}
+          onPointerMove={move}
+          onPointerUp={end}
+          onPointerCancel={end}
+        />
+      </div>
+
+      <div className="preview-options" aria-label="Brush tools">
+        {tools.map(([value, label]) => (
+          <button key={value} type="button" aria-pressed={tool === value} className={tool === value ? "selected" : ""} onClick={() => setTool(value)}>{label}</button>
+        ))}
+        <button type="button" disabled={!edits.strokes.length} onClick={() => onChange({ ...edits, strokes: edits.strokes.slice(0, -1) })}>Undo</button>
+        <button type="button" disabled={!edits.strokes.length && !edits.strength} onClick={() => onChange({ strength: 0, strokes: [] })}>Reset</button>
+      </div>
+
+      {tool !== "move" && (
+        <label className="slider">
+          <span>Brush size</span>
+          <input type="range" min={8} max={100} value={brush} onChange={(event) => setBrush(Number(event.target.value))} />
+        </label>
+      )}
+      <label className="slider">
+        <span>Faint areas: remove ↔ make solid</span>
+        <input type="range" min={-100} max={100} step={5} value={edits.strength} onChange={(event) => onChange({ ...edits, strength: Number(event.target.value) })} />
+      </label>
+    </div>
+  );
+}

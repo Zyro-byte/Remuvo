@@ -88,3 +88,12 @@ h1, h2, p { margin: 0; }
   .button-primary { flex: none; max-width: none; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+.edit-frame { display: flex; justify-content: center; margin-top: 16px; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.edit-frame canvas { display: block; max-width: 100%; max-height: 75vh; }
+.edit-frame canvas.painting { touch-action: none; cursor: crosshair; }
+.preview-options button:disabled { cursor: default; opacity: .4; }
+.slider { display: grid; gap: 6px; max-width: 480px; margin: 16px auto 0; color: var(--dim); font-size: 13px; text-align: center; }
+.slider input { width: 100%; accent-color: var(--fg); }
+.quality { display: flex; justify-content: center; margin-top: 12px; }
+.preview-grid.single { grid-template-columns: 1fr; }
