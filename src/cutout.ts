@@ -75,15 +75,11 @@ export function drawBase(target: HTMLCanvasElement, original: ImageBitmap, mask:
   context.putImageData(image, 0, 0);
 }
 
-/** Draws the base cutout plus strokes. Stroke coordinates are in original image pixels. */
-export function compose(target: HTMLCanvasElement, base: HTMLCanvasElement, original: ImageBitmap, strokes: Stroke[]) {
+/** Paints brush strokes onto an existing cutout. Coordinates use original image pixels. */
+function paintStrokes(target: HTMLCanvasElement, original: ImageBitmap, strokes: Stroke[]) {
+  if (!strokes.length) return;
   const context = context2d(target);
   const scale = target.width / original.width;
-  context.globalCompositeOperation = "source-over";
-  context.clearRect(0, 0, target.width, target.height);
-  context.drawImage(base, 0, 0);
-  if (!strokes.length) return;
-
   let source: HTMLCanvasElement | null = null;
   let pattern: CanvasPattern | null = null;
   if (strokes.some((stroke) => stroke.mode === "restore")) {
@@ -95,13 +91,13 @@ export function compose(target: HTMLCanvasElement, base: HTMLCanvasElement, orig
   context.lineCap = "round";
   context.lineJoin = "round";
   for (const stroke of strokes) {
+    if (!stroke.points.length) continue;
     context.globalCompositeOperation = stroke.mode === "erase" ? "destination-out" : "source-over";
     context.strokeStyle = stroke.mode === "erase" ? "#000" : (pattern as CanvasPattern);
     context.lineWidth = stroke.size * scale;
     context.beginPath();
     const [first, ...rest] = stroke.points;
     context.moveTo(first.x * scale, first.y * scale);
-    // A single tap still needs a segment to paint a dot.
     for (const point of rest.length ? rest : [first]) context.lineTo(point.x * scale, point.y * scale);
     context.stroke();
   }
@@ -109,15 +105,25 @@ export function compose(target: HTMLCanvasElement, base: HTMLCanvasElement, orig
   if (source) source.width = source.height = 0;
 }
 
-/** Renders the final PNG at the original size. */
+/** Draws the base cutout plus strokes. Stroke coordinates are in original image pixels. */
+export function compose(target: HTMLCanvasElement, base: HTMLCanvasElement, original: ImageBitmap, strokes: Stroke[]) {
+  const context = context2d(target);
+  context.globalCompositeOperation = "source-over";
+  context.clearRect(0, 0, target.width, target.height);
+  context.drawImage(base, 0, 0);
+  paintStrokes(target, original, strokes);
+}
+
+/** Renders the final PNG at the original size using a single full-size canvas. */
 export async function exportPng(original: ImageBitmap, mask: ImageBitmap, options: MaskOptions, strokes: Stroke[]) {
-  const base = sizedCanvas(original.width, original.height);
-  drawBase(base, original, mask, options);
   const target = sizedCanvas(original.width, original.height);
-  compose(target, base, original, strokes);
-  base.width = base.height = 0;
-  const blob = await new Promise<Blob | null>((resolve) => target.toBlob(resolve, "image/png"));
-  target.width = target.height = 0;
-  if (!blob) throw new Error("PNG export failed.");
-  return blob;
+  try {
+    drawBase(target, original, mask, options);
+    paintStrokes(target, original, strokes);
+    const blob = await new Promise<Blob | null>((resolve) => target.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("PNG export failed.");
+    return blob;
+  } finally {
+    target.width = target.height = 0;
+  }
 }
