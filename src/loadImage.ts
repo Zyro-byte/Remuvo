@@ -33,7 +33,7 @@ export async function loadImage(file: File, maxPixels: number): Promise<File> {
       height = Math.max(1, Math.round(height * scale));
     }
     if (width * height > maxPixels) {
-      throw new Error("This image is very large. Please use an image under 40 megapixels.");
+      throw new Error(`This image is too large for this device. Please use an image under ${Math.round(maxPixels / 1_000_000)} megapixels.`);
     }
     const canvas = document.createElement("canvas");
     canvas.width = width;

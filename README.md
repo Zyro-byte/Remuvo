@@ -245,7 +245,7 @@ Your browser, extensions, network provider, and the services used to download mo
 
 ## Limitations
 
-- **40-megapixel input limit:** images above a device-dependent size limit are rejected to reduce browser memory problems.
+- **Input size limit:** images above a device-dependent size limit (16 to 40 megapixels) are rejected to reduce browser memory problems.
 - **Model resolution:** the AI predicts a mask at its model's output resolution. Scaling the mask to a larger image cannot recreate missing detail.
 - **Hardware differences:** WebGPU availability and performance vary between browsers and devices.
 - **Memory use:** large images and AI models can require substantial memory, especially on phones.

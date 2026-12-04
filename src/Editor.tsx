@@ -31,6 +31,17 @@ export default function Editor({ original, mask, background, edits, onChange }: 
     onChange(next);
   }
 
+  // One drag of the strength slider is one undo step, not one per tick.
+  const slidingRef = useRef(false);
+  const endSlide = () => { slidingRef.current = false; };
+
+  function slide(strength: number) {
+    const next = { ...edits, strength };
+    if (slidingRef.current) onChange(next);
+    else applyEdits(next);
+    slidingRef.current = true;
+  }
+
   function undo() {
     if (!past.length) return;
     const previous = past[past.length - 1];
@@ -147,7 +158,7 @@ export default function Editor({ original, mask, background, edits, onChange }: 
       )}
       <label className="slider">
         <span>Cutout: keep less ↔ keep more</span>
-        <input type="range" min={-100} max={100} step={5} value={edits.strength} onChange={(event) => applyEdits({ ...edits, strength: Number(event.target.value) })} />
+        <input type="range" min={-100} max={100} step={5} value={edits.strength} onChange={(event) => slide(Number(event.target.value))} onPointerUp={endSlide} onPointerCancel={endSlide} onKeyUp={endSlide} onBlur={endSlide} />
       </label>
     </div>
   );

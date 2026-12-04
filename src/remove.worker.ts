@@ -69,7 +69,8 @@ async function load(tier: Tier): Promise<Runtime> {
     AutoModel.from_pretrained(id, {
       revision,
       device,
-      dtype: "fp16",
+      // "fp32" adds no filename suffix, so tier 0 loads model_fp16.onnx; "fp16" would ask for model_fp16_fp16.onnx.
+      dtype: tier === 0 ? "fp32" : "fp16",
       ...(tier === 0 ? { model_file_name: "model_fp16" } : {}),
       session_options,
       progress_callback

@@ -17,9 +17,9 @@ function maxPixelsForDevice(): number {
   const phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
     || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
-  if (phone || (memory !== undefined && memory <= 4)) return 8_000_000;
-  if (memory !== undefined && memory <= 8) return 14_000_000;
-  return 20_000_000;
+  if (phone || (memory !== undefined && memory <= 4)) return 16_000_000; // 12 MP phone photos must fit
+  if (memory !== undefined && memory <= 8) return 24_000_000;
+  return 40_000_000;
 }
 // Keep the previous keys readable so existing users retain their model choice.
 const TIER_KEY = "remuvo_model_tier";
