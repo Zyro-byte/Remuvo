@@ -1,5 +1,5 @@
 <p align="center">
-  <img width="195" alt="Remuvo logo" src="src/assets/logo.png" />
+  <img width="195" alt="Remuvo logo" src="src/assets/logo.png" style="border-radius: 28px;" />
 </p>
 
 <h1 align="center">Remuvo</h1>
@@ -79,12 +79,6 @@ npm run preview
 ~~~
 
 The production-ready files are generated in the `dist` directory.
-
-## Deployment
-
-Remuvo is designed to work as a static web app and can be deployed to Vercel or another static hosting provider.
-
-The repository includes a `vercel.json` configuration. There is no image-processing API in the current implementation: inference happens in the visitor’s browser.
 
 ## Performance and limitations
 
