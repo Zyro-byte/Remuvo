@@ -72,6 +72,9 @@ Remuvo is designed to keep the process simple: no account, no watermark, and no 
 After processing an image, refine the result before exporting:
 
 - Erase unwanted areas with a brush.
+- Tap to remove a leftover patch, or to fill a hole inside the subject.
+- Zoom in while painting, with an outline showing the brush size.
+- Paste an image from the clipboard.
 - Restore parts of the original image.
 - Adjust mask strength.
 - Sharpen mask edges.

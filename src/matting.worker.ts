@@ -1,5 +1,6 @@
 import { AutoProcessor, RawImage, VitMatteForImageMatting, env } from "@huggingface/transformers";
 import { MATTING_MODEL } from "./matting";
+import { adjustAlpha } from "./cutout";
 import { solidAlpha } from "./refine";
 
 env.allowLocalModels = false;
@@ -41,7 +42,7 @@ function makeTrimap(subject: Uint8Array, width: number, height: number, r: numbe
   return trimap;
 }
 
-self.onmessage = async (event: MessageEvent<{ file: File; mask: Blob }>) => {
+self.onmessage = async (event: MessageEvent<{ file: File; mask: Blob; strength: number }>) => {
   try {
     const photo = await createImageBitmap(event.data.file);
     const scale = Math.min(1, SIDE / Math.max(photo.width, photo.height));
@@ -59,7 +60,8 @@ self.onmessage = async (event: MessageEvent<{ file: File; mask: Blob }>) => {
     first.close();
     const firstPixels = context.getImageData(0, 0, width, height).data;
     const subject = new Uint8Array(width * height);
-    for (let i = 0; i < subject.length; i++) subject[i] = solidAlpha(firstPixels[i * 4]) >= 128 ? 1 : 0;
+    for (let i = 0; i < subject.length; i++) // The same rule as the first result, so nothing it shows is dropped here.
+      subject[i] = solidAlpha(adjustAlpha(firstPixels[i * 4], event.data.strength)) >= 128 ? 1 : 0;
     const trimap = makeTrimap(subject, width, height, Math.max(4, Math.round(Math.max(width, height) / 100)));
 
     // Only tiles that touch the outline need the model.

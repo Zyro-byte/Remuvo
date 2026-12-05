@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { exportPng } from "./cutout";
+import { exportPng, releaseSnapCache } from "./cutout";
 import Editor, { DEFAULT_EDITS, type Edits } from "./Editor";
 import type { Tier } from "./remove.worker";
 import { ACCEPT, loadImage } from "./loadImage";
@@ -11,8 +11,8 @@ type WorkerMessage =
   | { type: "error"; message: string }
   | { type: "trying"; tier: Tier }
   | { type: "trying-max" }
-  | { type: "max-failed" }
-  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean };
+  | { type: "max-failed"; network: boolean }
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean; remember: boolean };
 
 // Keep full-resolution canvas work within a safer memory budget on each device.
 function maxPixelsForDevice(): number {
@@ -28,10 +28,12 @@ const TIER_KEY = "remuvo_model_tier_v2";
 const RUNNING_KEY = "remuvo_running_tier";
 const LEGACY_RUNNING_KEY = "remove_running_tier";
 const TIER_NAMES = ["FULL", "MEDIUM", "SMALL"];
-// Set while the second AI runs. Still there on load means the tab crashed in it.
+// Set while the second AI runs (1: first model kept, 2: freed). Still there on load means a crash.
 const REFINING_KEY = "remuvo_refining";
 // Set when this device crashed in the second AI, so it is not started again.
 const REFINE_OFF_KEY = "remuvo_refine_off";
+// Set once keeping the first model loaded proved too much for this device.
+const FREE_KEY = "remuvo_free_model";
 // The user's choice of the optional 520 MB model.
 const MAX_KEY = "remuvo_max_quality";
 // Stored under RUNNING_KEY while that model runs, so a crash turns it off.
@@ -43,6 +45,17 @@ function canOfferMax() {
     || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
   return !phone && "gpu" in navigator;
 }
+
+// The model needs 16-bit GPU maths, which not every WebGPU computer has.
+async function canRunMax() {
+  if (!canOfferMax()) return false;
+  try {
+    const gpu = (navigator as unknown as { gpu: { requestAdapter(): Promise<{ features: { has(name: string): boolean } } | null> } }).gpu;
+    return Boolean((await gpu.requestAdapter())?.features.has("shader-f16"));
+  } catch { return false; }
+}
+// Precise masks already have finished edges.
+const PRECISE_OPTIONS = { strength: 0, solid: false, sharpen: false };
 
 function readNumber(key: string): number | null {
   try {
@@ -106,10 +119,15 @@ export default function App() {
   const [maxQuality, setMaxQuality] = useState(() => canOfferMax() && readNumber(MAX_KEY) === 1);
   const [usedMax, setUsedMax] = useState(false);
   const [maxNote, setMaxNote] = useState("");
+  const [maxAvailable, setMaxAvailable] = useState(false);
+  const pasteRef = useRef<(event: ClipboardEvent) => void>(() => {});
   const [file, setFile] = useState<File | null>(null);
   const [sourceUrl, setSourceUrl] = useState("");
   const [cutout, setCutout] = useState<{ original: ImageBitmap; mask: ImageBitmap } | null>(null);
   const [edits, setEdits] = useState<Edits>(DEFAULT_EDITS);
+  // Read by handlers that were created on an earlier render.
+  const editsRef = useRef(edits);
+  editsRef.current = edits;
   const [saving, setSaving] = useState(false);
   const [tier, setTier] = useState<Tier>(2);
   const [busy, setBusy] = useState(false);
@@ -134,7 +152,13 @@ export default function App() {
         setRunning(RUNNING_KEY, MAX_RUNNING);
       } else if (message.type === "max-failed") {
         setRunning(RUNNING_KEY, null);
-        setMaxNote("Max quality didn't work on this computer, so the standard model was used.");
+        if (message.network) {
+          setMaxNote("The Max quality model couldn't be downloaded, so the standard model was used.");
+        } else {
+          writeNumber(MAX_KEY, null);
+          setMaxQuality(false);
+          setMaxNote("Max quality didn't work on this computer, so it has been turned off and the standard model was used.");
+        }
       } else if (message.type === "error") {
         setRunning(RUNNING_KEY, null);
         // A fresh worker releases the memory held by the failed run.
@@ -142,7 +166,7 @@ export default function App() {
         fail(message.message, "Processing stopped");
       } else {
         // Remember a fallback so this device keeps a single model.
-        if (!message.max && message.tier > startingTier()) writeNumber(TIER_KEY, message.tier);
+        if (!message.max && message.remember && message.tier > startingTier()) writeNumber(TIER_KEY, message.tier);
         void showResult(message, jobRef.current);
       }
     };
@@ -164,13 +188,18 @@ export default function App() {
 
   function startRefining(photo: File, mask: Blob, job: number) {
     if (readNumber(REFINE_OFF_KEY)) return;
-    // Free the first model's memory before loading the second one.
-    restartWorker();
+    // Keep the first model for the next photo, unless that was too much here before.
+    const free = readNumber(FREE_KEY) === 1;
+    if (free) restartWorker();
     const worker = new Worker(new URL("./matting.worker.ts", import.meta.url), { type: "module" });
     matterRef.current = worker;
     const giveUp = () => {
       if (job !== jobRef.current) return;
       stopRefining();
+      if (!free) {
+        writeNumber(FREE_KEY, 1);
+        restartWorker();
+      }
       setStatus("Done · precise edges weren't available this time");
     };
     worker.onmessage = async (event) => {
@@ -183,7 +212,8 @@ export default function App() {
           const bitmap = await createImageBitmap(message.mask);
           if (job !== jobRef.current || matterRef.current !== worker) return bitmap.close();
           setPreciseMask(bitmap);
-          setUsePrecise(true);
+          // Do not replace a result the user has been adjusting with the slider.
+          setUsePrecise(editsRef.current.strength === DEFAULT_EDITS.strength);
           stopRefining();
         } catch { giveUp(); }
       } else {
@@ -192,13 +222,19 @@ export default function App() {
       }
     };
     worker.onerror = (event) => { event.preventDefault(); giveUp(); };
-    setRunning(REFINING_KEY, 1);
+    setRunning(REFINING_KEY, free ? 2 : 1);
     setRefining(0);
-    worker.postMessage({ file: photo, mask });
+    worker.postMessage({ file: photo, mask, strength: DEFAULT_EDITS.strength });
+  }
+
+  function mayDiscard() {
+    return !editsRef.current.strokes.length || window.confirm("Discard your brush edits?");
   }
 
   function discardCutout() {
     stopRefining();
+    releaseSnapCache();
+    setMaxNote("");
     setPreciseMask((current) => { current?.close(); return null; });
     setCutout((current) => {
       current?.original.close();
@@ -232,10 +268,16 @@ export default function App() {
       }
       link.href = appIcon;
     }
-    if (readNumber(REFINING_KEY) !== null) {
+    const refineCrash = readNumber(REFINING_KEY);
+    if (refineCrash !== null) {
       setRunning(REFINING_KEY, null);
-      writeNumber(REFINE_OFF_KEY, 1);
-      setError("The page closed while making edges precise, probably out of memory. This step is now off on this device.");
+      if (refineCrash === 1) {
+        writeNumber(FREE_KEY, 1);
+        setError("The page closed while making edges precise. From now on the first model is unloaded before that step.");
+      } else {
+        writeNumber(REFINE_OFF_KEY, 1);
+        setError("The page closed while making edges precise, probably out of memory. This step is now off on this device.");
+      }
     }
     const crashed = readNumber(RUNNING_KEY) ?? readNumber(LEGACY_RUNNING_KEY);
     if (crashed === MAX_RUNNING) {
@@ -259,12 +301,16 @@ export default function App() {
     void navigator.storage?.persist?.().catch(() => {});
     // Stop the browser from opening a file dropped outside the drop area.
     const blockDrop = (event: DragEvent) => event.preventDefault();
+    const paste = (event: ClipboardEvent) => pasteRef.current(event);
+    window.addEventListener("paste", paste);
+    void canRunMax().then(setMaxAvailable);
     window.addEventListener("dragover", blockDrop);
     window.addEventListener("drop", blockDrop);
     return () => {
       window.removeEventListener("pagehide", leaving);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("dragover", blockDrop);
+      window.removeEventListener("paste", paste);
       window.removeEventListener("drop", blockDrop);
       workerRef.current?.terminate();
       workerRef.current = null;
@@ -314,7 +360,7 @@ export default function App() {
       if (pick === pickRef.current) setError(cause instanceof Error ? cause.message : "Could not read this image.");
       return;
     }
-    if (pick !== pickRef.current) return;
+    if (pick !== pickRef.current || !mayDiscard()) return;
     jobRef.current += 1;
     setError("");
     setDevice(null);
@@ -330,9 +376,8 @@ export default function App() {
   }
 
   async function processImage() {
-    if (!file || !workerRef.current || busy) return;
+    if (!file || !workerRef.current || busy || !mayDiscard()) return;
     discardCutout();
-    setMaxNote("");
     setDevice(null);
     const job = ++jobRef.current;
     setError("");
@@ -348,7 +393,7 @@ export default function App() {
       if (pixels > maxPixels) {
         throw new Error(`This image is too large for this device. Please use an image under ${Math.round(maxPixels / 1_000_000)} megapixels for reliable browser memory usage.`);
       }
-      workerRef.current.postMessage({ file, tier: startingTier(), precise: !readNumber(REFINE_OFF_KEY), max: maxQuality });
+      workerRef.current.postMessage({ file, tier: startingTier(), precise: !readNumber(REFINE_OFF_KEY), max: maxQuality && maxAvailable });
       setStatus("Starting the AI model…");
     } catch (cause) {
       if (job !== jobRef.current) return;
@@ -366,6 +411,7 @@ export default function App() {
   }
 
   function clearImage() {
+    if (!mayDiscard()) return;
     jobRef.current += 1;
     pickRef.current += 1;
     if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
@@ -389,7 +435,7 @@ export default function App() {
       const blob = await exportPng(
         cutout.original,
         preciseMask && usePrecise ? preciseMask : cutout.mask,
-        preciseMask && usePrecise ? { ...edits, solid: false, sharpen: false } : edits,
+        preciseMask && usePrecise ? PRECISE_OPTIONS : edits,
         edits.strokes
       );
       const url = URL.createObjectURL(blob);
@@ -407,6 +453,13 @@ export default function App() {
       setSaving(false);
     }
   }
+
+  pasteRef.current = (event) => {
+    const image = event.clipboardData?.files[0];
+    if (busy || !image?.type.startsWith("image/")) return;
+    event.preventDefault();
+    void chooseFile(image);
+  };
 
   return (
     <div className="app-shell">
@@ -446,7 +499,7 @@ export default function App() {
             >
               <Icon name="upload" />
               <strong>Drop your image here</strong>
-              <span className="drop-subtitle">or <u>browse files</u> from your device</span>
+              <span className="drop-subtitle">or <u>browse files</u>, or paste one</span>
             </button>
           ) : (
             <>
@@ -465,7 +518,7 @@ export default function App() {
 
           <input ref={inputRef} type="file" accept={ACCEPT} hidden onChange={(event) => { chooseFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
 
-          {file && canOfferMax() && (
+          {file && maxAvailable && (
             <div className="preview-options" aria-label="Model quality">
               <button
                 type="button"

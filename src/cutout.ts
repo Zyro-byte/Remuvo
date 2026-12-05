@@ -5,7 +5,10 @@ const SNAP_SIDE = 1536;
 
 export type MaskOptions = { strength: number; solid: boolean; sharpen: boolean };
 export type Point = { x: number; y: number };
-export type Stroke = { mode: "erase" | "restore"; size: number; points: Point[] };
+// "-area" modes act on the whole connected patch under one tapped point.
+export type Stroke = { mode: "erase" | "restore" | "remove-area" | "fill-area"; size: number; points: Point[] };
+// Patches are found at this size, so the preview and the export agree.
+const AREA_SIDE = 1400;
 
 /**
  * Remaps the AI mask. Negative strength removes faint areas, positive makes them solid.
@@ -30,7 +33,16 @@ function sizedCanvas(width: number, height: number) {
   return canvas;
 }
 
+// Edge snapping is slow, and does not depend on the slider, so keep the last one.
+let snapCache: { original: ImageBitmap; mask: ImageBitmap; canvas: HTMLCanvasElement } | null = null;
+
+export function releaseSnapCache() {
+  if (snapCache) snapCache.canvas.width = snapCache.canvas.height = 0;
+  snapCache = null;
+}
+
 function snappedMask(original: ImageBitmap, mask: ImageBitmap) {
+  if (snapCache?.original === original && snapCache.mask === mask) return snapCache.canvas;
   const scale = Math.min(1, SNAP_SIDE / Math.max(original.width, original.height));
   const width = Math.max(1, Math.round(original.width * scale));
   const height = Math.max(1, Math.round(original.height * scale));
@@ -44,6 +56,8 @@ function snappedMask(original: ImageBitmap, mask: ImageBitmap) {
   snapToEdges(context2d(photo).getImageData(0, 0, width, height).data, data.data, width, height);
   context.putImageData(data, 0, 0);
   photo.width = photo.height = 0;
+  releaseSnapCache();
+  snapCache = { original, mask, canvas: result };
   return result;
 }
 
@@ -62,7 +76,6 @@ export function drawBase(target: HTMLCanvasElement, original: ImageBitmap, mask:
   maskContext.drawImage(snapped ?? mask, 0, 0, width, height);
   const alpha = maskContext.getImageData(0, 0, width, height).data;
   maskCanvas.width = maskCanvas.height = 0; // Release the memory early (matters on iOS).
-  if (snapped) snapped.width = snapped.height = 0;
 
   const table = Array.from({ length: 256 }, (_, value) => {
     const adjusted = adjustAlpha(value, options.strength);
@@ -73,6 +86,98 @@ export function drawBase(target: HTMLCanvasElement, original: ImageBitmap, mask:
     image.data[i + 3] = Math.round((image.data[i + 3] * table[alpha[i]]) / 255);
   }
   context.putImageData(image, 0, 0);
+}
+
+/**
+ * The connected patch under a point: the visible blob to remove, or the hole to
+ * fill. Returns null if there is nothing to do there. A "hole" that reaches the
+ * picture border is the background, so it is never filled.
+ */
+function findArea(target: HTMLCanvasElement, mode: "remove-area" | "fill-area", x: number, y: number) {
+  const scale = Math.min(1, AREA_SIDE / Math.max(target.width, target.height));
+  const width = Math.max(1, Math.round(target.width * scale));
+  const height = Math.max(1, Math.round(target.height * scale));
+  const work = sizedCanvas(width, height);
+  const context = context2d(work);
+  context.drawImage(target, 0, 0, width, height);
+  const pixels = context.getImageData(0, 0, width, height).data;
+  work.width = work.height = 0;
+
+  const wanted = (i: number) => (mode === "remove-area" ? pixels[i * 4 + 3] > 20 : pixels[i * 4 + 3] < 235);
+  const startX = Math.min(width - 1, Math.max(0, Math.floor((x / target.width) * width)));
+  const startY = Math.min(height - 1, Math.max(0, Math.floor((y / target.height) * height)));
+  if (!wanted(startY * width + startX)) return null;
+
+  const seen = new Uint8Array(width * height);
+  const queue = new Int32Array(width * height);
+  let head = 0, tail = 0;
+  let left = startX, right = startX, top = startY, bottom = startY;
+  const visit = (i: number) => {
+    if (seen[i] || !wanted(i)) return;
+    seen[i] = 1;
+    queue[tail++] = i;
+  };
+  visit(startY * width + startX);
+  while (head < tail) {
+    const i = queue[head++];
+    const px = i % width, py = (i - px) / width;
+    left = Math.min(left, px); right = Math.max(right, px);
+    top = Math.min(top, py); bottom = Math.max(bottom, py);
+    if (px > 0) visit(i - 1);
+    if (px < width - 1) visit(i + 1);
+    if (py > 0) visit(i - width);
+    if (py < height - 1) visit(i + width);
+  }
+  if (mode === "fill-area" && (left === 0 || top === 0 || right === width - 1 || bottom === height - 1)) return null;
+
+  // Grow the patch by two pixels so no faint rim is left behind.
+  const pad = 2;
+  const boxX = Math.max(0, left - pad), boxY = Math.max(0, top - pad);
+  const boxWidth = Math.min(width, right + pad + 1) - boxX;
+  const boxHeight = Math.min(height, bottom + pad + 1) - boxY;
+  const shape = sizedCanvas(boxWidth, boxHeight);
+  const shapeContext = context2d(shape);
+  const image = shapeContext.createImageData(boxWidth, boxHeight);
+  for (let i = 0; i < tail; i++) {
+    const px = queue[i] % width, py = (queue[i] - px) / width;
+    for (let dy = -pad; dy <= pad; dy++) {
+      for (let dx = -pad; dx <= pad; dx++) {
+        const u = px + dx - boxX, v = py + dy - boxY;
+        if (u >= 0 && v >= 0 && u < boxWidth && v < boxHeight) image.data[(v * boxWidth + u) * 4 + 3] = 255;
+      }
+    }
+  }
+  shapeContext.putImageData(image, 0, 0);
+  const toTarget = target.width / width;
+  return { shape, x: boxX * toTarget, y: boxY * toTarget, width: boxWidth * toTarget, height: boxHeight * (target.height / height) };
+}
+
+/** Whether tapping this point (in canvas pixels) would change anything. */
+export function hasArea(target: HTMLCanvasElement, mode: "remove-area" | "fill-area", x: number, y: number) {
+  const area = findArea(target, mode, x, y);
+  if (area) area.shape.width = area.shape.height = 0;
+  return area !== null;
+}
+
+function paintArea(target: HTMLCanvasElement, original: ImageBitmap, mode: "remove-area" | "fill-area", x: number, y: number) {
+  const area = findArea(target, mode, x, y);
+  if (!area) return;
+  const context = context2d(target);
+  if (mode === "remove-area") {
+    context.globalCompositeOperation = "destination-out";
+    context.drawImage(area.shape, area.x, area.y, area.width, area.height);
+  } else {
+    const patch = sizedCanvas(Math.ceil(area.width), Math.ceil(area.height));
+    const patchContext = context2d(patch);
+    patchContext.drawImage(area.shape, 0, 0, area.width, area.height);
+    patchContext.globalCompositeOperation = "source-in";
+    patchContext.drawImage(original, -area.x, -area.y, target.width, target.height);
+    context.globalCompositeOperation = "source-over";
+    context.drawImage(patch, area.x, area.y);
+    patch.width = patch.height = 0;
+  }
+  context.globalCompositeOperation = "source-over";
+  area.shape.width = area.shape.height = 0;
 }
 
 /** Paints brush strokes onto an existing cutout. Coordinates use original image pixels. */
@@ -92,13 +197,24 @@ function paintStrokes(target: HTMLCanvasElement, original: ImageBitmap, strokes:
   context.lineJoin = "round";
   for (const stroke of strokes) {
     if (!stroke.points.length) continue;
+    if (stroke.mode === "remove-area" || stroke.mode === "fill-area") {
+      paintArea(target, original, stroke.mode, stroke.points[0].x * scale, stroke.points[0].y * scale);
+      continue;
+    }
     context.globalCompositeOperation = stroke.mode === "erase" ? "destination-out" : "source-over";
     context.strokeStyle = stroke.mode === "erase" ? "#000" : (pattern as CanvasPattern);
     context.lineWidth = stroke.size * scale;
     context.beginPath();
     const [first, ...rest] = stroke.points;
+    if (rest.every((point) => point.x === first.x && point.y === first.y)) {
+      // A single tap has no line to stroke, so paint a dot.
+      context.fillStyle = context.strokeStyle;
+      context.arc(first.x * scale, first.y * scale, context.lineWidth / 2, 0, Math.PI * 2);
+      context.fill();
+      continue;
+    }
     context.moveTo(first.x * scale, first.y * scale);
-    for (const point of rest.length ? rest : [first]) context.lineTo(point.x * scale, point.y * scale);
+    for (const point of rest) context.lineTo(point.x * scale, point.y * scale);
     context.stroke();
   }
   context.globalCompositeOperation = "source-over";

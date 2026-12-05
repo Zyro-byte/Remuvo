@@ -28,8 +28,8 @@ type WorkerOutput =
   | { type: "status"; message: string; progress?: number }
   | { type: "trying"; tier: Tier }
   | { type: "trying-max" }
-  | { type: "max-failed" }
-  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean }
+  | { type: "max-failed"; network: boolean }
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean; remember: boolean }
   | { type: "error"; message: string };
 
 let runtime: Runtime | null = null;
@@ -163,22 +163,28 @@ async function readImage(file: File) {
   return { image, width, height };
 }
 
-// Chrome, Safari and Firefox wording for a failed download.
-const NETWORK_ERROR = /failed to fetch|load failed|networkerror|network error/i;
+// A failed download: browser wording first, then the model library's for server errors.
+const DOWNLOAD_ERROR = /failed to fetch|load failed|networkerror|network error|error occurred while trying to load|error \(\d{3}\) occurred/i;
+// A missing or locked file says nothing about the device, though a smaller model may work.
+const FILE_ERROR = /could not locate file|unauthorized|forbidden/i;
+// Kept between photos, so the model is not loaded again each time.
+let maxRuntime: Runtime | null = null;
 
 // Keep one model on the device: delete the files of every other one.
-async function forgetOtherModels(keep: string) {
+async function forgetOtherModels(keep: string, spare = "") {
   try {
     const cache = await caches.open("transformers-cache");
     for (const request of await cache.keys()) {
       const ids = [...MODELS.map(({ id }) => id), MAX_MODEL];
-      if (ids.some((id) => id !== keep && request.url.includes(`${id}/`))) await cache.delete(request);
+      if (ids.some((id) => id !== keep && id !== spare && request.url.includes(`${id}/`))) await cache.delete(request);
     }
   } catch {}
 }
 
 self.onmessage = async (event: MessageEvent<WorkerInput>) => {
   const { file, precise, max } = event.data;
+  downloaded = 0;
+  extra = 0;
   try {
     if (precise) {
       try {
@@ -194,42 +200,58 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
     }
     report("Preparing your image…");
     const { image, width, height } = await readImage(file);
+    // A partly downloaded Max model is kept for the next try.
+    let spare = "";
     if (max) {
-      let full: Runtime | null = null;
       try {
         self.postMessage({ type: "trying-max" } satisfies WorkerOutput);
-        report("Loading the max quality model…");
-        full = await loadMax();
+        if (!maxRuntime) {
+          await runtime?.model.dispose?.().catch(() => {});
+          runtime = null;
+          report("Loading the max quality model…");
+          maxRuntime = await loadMax();
+        }
         report("Removing the background…");
-        const mask = await predictMask(full, image);
+        const mask = await predictMask(maxRuntime, image);
         await forgetOtherModels(MAX_MODEL);
-        self.postMessage({ type: "done", mask, width, height, device: "webgpu", tier: 0, max: true } satisfies WorkerOutput);
+        self.postMessage({ type: "done", mask, width, height, device: "webgpu", tier: 0, max: true, remember: false } satisfies WorkerOutput);
         return;
       } catch (error) {
         console.warn("The max quality model failed; using the standard one.", error);
-        self.postMessage({ type: "max-failed" } satisfies WorkerOutput);
-        report("Max quality didn't work here. Using the standard model…");
+        const network = DOWNLOAD_ERROR.test(String(error));
+        if (network) spare = MAX_MODEL;
+        await maxRuntime?.model.dispose?.().catch(() => {});
+        maxRuntime = null;
+        self.postMessage({ type: "max-failed", network } satisfies WorkerOutput);
+        report("Max quality didn't work. Using the standard model…");
       } finally {
         loadingMax = false;
-        await full?.model.dispose?.().catch(() => {});
       }
+    } else if (maxRuntime) {
+      await maxRuntime.model.dispose?.().catch(() => {});
+      maxRuntime = null;
     }
+    let remember = true;
     let tier = event.data.tier;
     for (;;) {
       try {
         if (!runtime || runtime.tier < tier) {
           report("Loading the AI model…");
           runtime = await load(tier);
+        } else {
+          // A reused model can still crash the page, so it is flagged too.
+          self.postMessage({ type: "trying", tier: runtime.tier } satisfies WorkerOutput);
         }
         tier = runtime.tier;
         report("Removing the background…");
         const mask = await predictMask(runtime, image);
-        await forgetOtherModels(MODELS[tier].id);
-        self.postMessage({ type: "done", mask, width, height, device: runtime.device, tier, max: false } satisfies WorkerOutput);
+        await forgetOtherModels(MODELS[tier].id, spare);
+        self.postMessage({ type: "done", mask, width, height, device: runtime.device, tier, max: false, remember } satisfies WorkerOutput);
         return;
       } catch (error) {
         // A bad connection says nothing about the device, so do not downgrade it for good.
-        if (tier === 2 || NETWORK_ERROR.test(String(error))) throw error;
+        if (tier === 2 || DOWNLOAD_ERROR.test(String(error))) throw error;
+        if (FILE_ERROR.test(String(error))) remember = false;
         console.warn(`Model tier ${tier} failed; trying a smaller one.`, error);
         await runtime?.model.dispose?.().catch(() => {});
         // Also covers a failure while loading, when no runtime exists yet.
@@ -251,7 +273,7 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
       type: "error",
       message: outOfMemory
         ? "This device ran out of memory. Close other tabs and apps, then try again."
-        : NETWORK_ERROR.test(message)
+        : DOWNLOAD_ERROR.test(message)
           ? "The AI model couldn't be downloaded. Check your connection and try again."
           : `Could not remove this background: ${message}`
     } satisfies WorkerOutput);

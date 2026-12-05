@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { compose, drawBase, type MaskOptions, type Stroke } from "./cutout";
+import { compose, drawBase, hasArea, type MaskOptions, type Stroke } from "./cutout";
 
 // The on-screen copy is capped to stay responsive; the export is always full size.
 const PREVIEW_SIDE = 1400;
 
 export type Edits = MaskOptions & { strokes: Stroke[] };
-export const DEFAULT_EDITS: Edits = { strength: 100, solid: true, sharpen: true, strokes: [] };
-type Tool = "move" | "erase" | "restore";
+export const DEFAULT_EDITS: Edits = { strength: 50, solid: true, sharpen: true, strokes: [] };
+type Tool = "move" | "erase" | "restore" | "remove-area" | "fill-area";
+const ZOOMS = [1, 2, 4];
 
 type Props = {
   original: ImageBitmap;
@@ -26,6 +27,39 @@ export default function Editor({ original, mask, background, precise, edits, onC
   const [brush, setBrush] = useState(40);
   const [past, setPast] = useState<Edits[]>([]);
   const [future, setFuture] = useState<Edits[]>([]);
+  const [hint, setHint] = useState("");
+  const [zoom, setZoom] = useState(1);
+  const fitRef = useRef({ width: 0, height: 0 });
+  const ringRef = useRef<HTMLDivElement>(null);
+  const tapRef = useRef<{ id: number; x: number; y: number } | null>(null);
+  const isBrush = tool === "erase" || tool === "restore";
+  const isTap = tool === "remove-area" || tool === "fill-area";
+
+  // Outline of the brush under the pointer.
+  function showRing(event: PointerEvent<HTMLCanvasElement>) {
+    const ring = ringRef.current;
+    if (!ring || !isBrush) return;
+    ring.style.display = "block";
+    ring.style.left = `${event.clientX}px`;
+    ring.style.top = `${event.clientY}px`;
+    ring.style.width = ring.style.height = `${brush}px`;
+  }
+  const hideRing = () => { if (ringRef.current) ringRef.current.style.display = "none"; };
+
+  function chooseTool(next: Tool) {
+    setTool(next);
+    setHint("");
+    hideRing();
+  }
+
+  function chooseZoom(next: number) {
+    const canvas = canvasRef.current;
+    if (canvas && zoom === 1) {
+      const box = canvas.getBoundingClientRect();
+      fitRef.current = { width: box.width, height: box.height };
+    }
+    setZoom(next);
+  }
 
   function applyEdits(next: Edits) {
     setPast((items) => [...items.slice(-99), edits]);
@@ -89,7 +123,7 @@ export default function Editor({ original, mask, background, precise, edits, onC
     base.width = width;
     base.height = height;
     baseRef.current = base;
-    drawBase(base, original, mask, precise ? { ...edits, solid: false, sharpen: false } : edits);
+    drawBase(base, original, mask, precise ? { strength: 0, solid: false, sharpen: false } : edits);
     redraw(edits.strokes);
   }, [original, mask, precise, edits.strength, edits.solid, edits.sharpen]);
 
@@ -105,6 +139,11 @@ export default function Editor({ original, mask, background, precise, edits, onC
 
   function start(event: PointerEvent<HTMLCanvasElement>) {
     if (tool === "move" || drawingRef.current) return;
+    if (tool === "remove-area" || tool === "fill-area") {
+      tapRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      return;
+    }
+    showRing(event);
     event.currentTarget.setPointerCapture(event.pointerId);
     const box = event.currentTarget.getBoundingClientRect();
     // Brush size is chosen in screen pixels, stored in image pixels.
@@ -113,7 +152,23 @@ export default function Editor({ original, mask, background, precise, edits, onC
     redraw([...edits.strokes, drawingRef.current.stroke]);
   }
 
+  function tap(event: PointerEvent<HTMLCanvasElement>) {
+    const from = tapRef.current;
+    tapRef.current = null;
+    if (tool !== "remove-area" && tool !== "fill-area") return;
+    // A finger that moved was scrolling, not tapping.
+    if (!from || from.id !== event.pointerId || Math.hypot(event.clientX - from.x, event.clientY - from.y) > 10) return;
+    const point = pointAt(event);
+    if (!canvasRef.current || !hasArea(canvasRef.current, tool, point.x * scale, point.y * scale)) {
+      setHint(tool === "fill-area" ? "Nothing to fill there. Tap inside a hole surrounded by the subject." : "Nothing to remove there.");
+      return;
+    }
+    setHint("");
+    applyEdits({ ...edits, strokes: [...edits.strokes, { mode: tool, size: 0, points: [point] }] });
+  }
+
   function move(event: PointerEvent<HTMLCanvasElement>) {
+    showRing(event);
     const drawing = drawingRef.current;
     if (!drawing || drawing.id !== event.pointerId) return;
     drawing.stroke.points.push(pointAt(event));
@@ -121,6 +176,8 @@ export default function Editor({ original, mask, background, precise, edits, onC
   }
 
   function end(event: PointerEvent<HTMLCanvasElement>) {
+    if (event.pointerType === "touch") hideRing();
+    if (isTap) return tap(event);
     const drawing = drawingRef.current;
     if (!drawing || drawing.id !== event.pointerId) return;
     drawingRef.current = null;
@@ -128,22 +185,29 @@ export default function Editor({ original, mask, background, precise, edits, onC
   }
 
   function cancel(event: PointerEvent<HTMLCanvasElement>) {
+    hideRing();
+    tapRef.current = null;
     const drawing = drawingRef.current;
     if (!drawing || drawing.id !== event.pointerId) return;
     drawingRef.current = null;
     redraw(edits.strokes);
   }
 
-  const tools: [Tool, string][] = [["move", "Move"], ["erase", "Erase"], ["restore", "Restore"]];
+  const tools: [Tool, string][] = [["move", "Move"], ["erase", "Erase"], ["restore", "Restore"], ["remove-area", "Tap remove"], ["fill-area", "Tap fill"]];
 
   return (
     <div className="editor">
-      <div className={`edit-frame result-frame ${background}`}>
+      <div
+        className={`edit-frame result-frame ${background} ${zoom > 1 ? "zoomed" : ""}`}
+        style={zoom > 1 ? { height: fitRef.current.height + 2 } : undefined}
+      >
         <canvas
           ref={canvasRef}
           width={width}
           height={height}
-          className={tool === "move" ? "" : "painting"}
+          className={isBrush ? "painting" : isTap ? "tapping" : ""}
+          style={zoom > 1 ? { width: fitRef.current.width * zoom, height: fitRef.current.height * zoom } : undefined}
+          onPointerLeave={hideRing}
           aria-label="Image with background removed"
           onPointerDown={start}
           onPointerMove={move}
@@ -151,31 +215,42 @@ export default function Editor({ original, mask, background, precise, edits, onC
           onPointerCancel={cancel}
         />
       </div>
+      <div ref={ringRef} className="brush-ring" aria-hidden="true" />
+
+      <div className="preview-options" aria-label="Zoom">
+        <span>Zoom</span>
+        {ZOOMS.map((level) => (
+          <button key={level} type="button" aria-pressed={zoom === level} className={zoom === level ? "selected" : ""} onClick={() => chooseZoom(level)}>{level}×</button>
+        ))}
+        {zoom > 1 && <span>Use Move to scroll around.</span>}
+      </div>
 
       <div className="preview-options" aria-label="Brush tools">
         {tools.map(([value, label]) => (
-          <button key={value} type="button" aria-pressed={tool === value} className={tool === value ? "selected" : ""} onClick={() => setTool(value)}>{label}</button>
+          <button key={value} type="button" aria-pressed={tool === value} className={tool === value ? "selected" : ""} onClick={() => chooseTool(value)}>{label}</button>
         ))}
         <button type="button" disabled={!past.length} onClick={undo}>Undo</button>
         <button type="button" disabled={!future.length} onClick={redo}>Redo</button>
         <button type="button" disabled={!canRevert} onClick={() => applyEdits(DEFAULT_EDITS)}>Revert</button>
       </div>
 
+      {hint && <p className="note" role="status">{hint}</p>}
+
       {!precise && <div className="preview-options" aria-label="Edge settings">
         <button type="button" aria-pressed={edits.solid} className={edits.solid ? "selected" : ""} onClick={() => applyEdits({ ...edits, solid: !edits.solid })}>Solid cutout</button>
         <button type="button" aria-pressed={edits.sharpen} className={edits.sharpen ? "selected" : ""} onClick={() => applyEdits({ ...edits, sharpen: !edits.sharpen })}>Sharpen edges</button>
       </div>}
 
-      {tool !== "move" && (
+      {isBrush && (
         <label className="slider">
           <span>Brush size</span>
           <input type="range" min={8} max={100} value={brush} onChange={(event) => setBrush(Number(event.target.value))} />
         </label>
       )}
-      <label className="slider">
+      {precise ? <p className="note">Switch to First result to use keep less / keep more.</p> : <label className="slider">
         <span>Cutout: keep less ↔ keep more</span>
         <input type="range" min={-100} max={100} step={5} value={edits.strength} onChange={(event) => slide(Number(event.target.value))} onPointerUp={endSlide} onPointerCancel={endSlide} onKeyUp={endSlide} onBlur={endSlide} />
-      </label>
+      </label>}
     </div>
   );
 }
