@@ -20,7 +20,7 @@ const MODEL_BYTES = [123_000_000, 94_000_000, 44_000_000];
 
 type Device = "webgpu" | "wasm";
 type Runtime = { tier: Tier; device: Device; model: any; processor: any };
-type WorkerInput = { file: File; tier: Tier; brighten: boolean; precise: boolean };
+type WorkerInput = { file: File; tier: Tier; precise: boolean };
 type WorkerOutput =
   | { type: "status"; message: string; progress?: number }
   | { type: "trying"; tier: Tier }
@@ -39,12 +39,23 @@ function report(message: string, progress?: number) {
 let downloaded = 0;
 let extra = 0;
 let loadingTier: Tier = 2;
+// Progress events also fire when files come from the cache, which is not a download.
+let saved = false;
+
+async function isSaved(id: string) {
+  try {
+    const keys = await (await caches.open("transformers-cache")).keys();
+    return keys.some(({ url }) => url.includes(`${id}/`) && url.endsWith(".onnx"));
+  } catch {
+    return false;
+  }
+}
 
 function progress_callback(event: { status?: string; progress?: number }) {
   // Only the aggregate event drives the bar; per-file events would make it jump backwards.
   if (event.status === "progress_total" && typeof event.progress === "number") {
     const size = MODEL_BYTES[loadingTier];
-    report("Downloading AI models…", ((downloaded + (event.progress / 100) * size) / (extra + size)) * 100);
+    report(saved ? "Loading the saved AI model…" : "Downloading AI models…", ((downloaded + (event.progress / 100) * size) / (extra + size)) * 100);
   }
 }
 
@@ -64,6 +75,7 @@ async function canUseWebGpu(): Promise<boolean> {
 async function load(tier: Tier): Promise<Runtime> {
   const { id, revision } = MODELS[tier];
   loadingTier = tier;
+  saved = await isSaved(id);
   const gpu = tier < 2 && !gpuBroken && (await canUseWebGpu());
   if (tier === 0 && !gpu) throw new Error("This model needs a GPU.");
   const device: Device = gpu ? "webgpu" : "wasm";
@@ -114,7 +126,7 @@ async function predictMask({ tier, model, processor }: Runtime, image: RawImage)
 }
 
 // Both model sizes are at most 1024px, so a full-size copy only wastes memory.
-async function readImage(file: File, brighten: boolean) {
+async function readImage(file: File) {
   const bitmap = await createImageBitmap(file);
   const { width, height } = bitmap;
   const scale = Math.min(1, MAX_INPUT_SIDE / Math.max(width, height));
@@ -128,15 +140,6 @@ async function readImage(file: File, brighten: boolean) {
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   } finally {
     bitmap.close();
-  }
-  if (brighten) {
-    // Lift shadows so dark clothing stands out from a dark background. AI input only.
-    const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-    const table = Array.from({ length: 256 }, (_, v) => Math.round(255 * (v / 255) ** 0.6));
-    for (let i = 0; i < pixels.data.length; i += 4) {
-      for (let c = 0; c < 3; c++) pixels.data[i + c] = table[pixels.data[i + c]];
-    }
-    context.putImageData(pixels, 0, 0);
   }
   const image = await RawImage.fromBlob(await canvas.convertToBlob());
   return { image, width, height };
@@ -153,7 +156,7 @@ async function forgetOtherModels(keep: Tier) {
 }
 
 self.onmessage = async (event: MessageEvent<WorkerInput>) => {
-  const { file, brighten, precise } = event.data;
+  const { file, precise } = event.data;
   try {
     if (precise) {
       try {
@@ -168,7 +171,7 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
       }
     }
     report("Preparing your image…");
-    const { image, width, height } = await readImage(file, brighten);
+    const { image, width, height } = await readImage(file);
     let tier = event.data.tier;
     for (;;) {
       try {

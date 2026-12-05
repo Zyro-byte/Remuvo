@@ -5,7 +5,7 @@ import { compose, drawBase, type MaskOptions, type Stroke } from "./cutout";
 const PREVIEW_SIDE = 1400;
 
 export type Edits = MaskOptions & { strokes: Stroke[] };
-export const DEFAULT_EDITS: Edits = { strength: 0, solid: true, sharpen: true, strokes: [] };
+export const DEFAULT_EDITS: Edits = { strength: 100, solid: true, sharpen: true, strokes: [] };
 type Tool = "move" | "erase" | "restore";
 
 type Props = {
@@ -60,7 +60,7 @@ export default function Editor({ original, mask, background, precise, edits, onC
     onChange(next);
   }
 
-  const canRevert = edits.strokes.length > 0 || edits.strength !== 0 || !edits.solid || !edits.sharpen;
+  const canRevert = edits.strokes.length > 0 || edits.strength !== DEFAULT_EDITS.strength || !edits.solid || !edits.sharpen;
 
   const scale = Math.min(1, PREVIEW_SIDE / Math.max(original.width, original.height));
   const width = Math.max(1, Math.round(original.width * scale));

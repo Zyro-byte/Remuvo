@@ -21,9 +21,8 @@ function maxPixelsForDevice(): number {
   if (memory !== undefined && memory <= 8) return 24_000_000;
   return 40_000_000;
 }
-// Keep the previous keys readable so existing users retain their model choice.
-const TIER_KEY = "remuvo_model_tier";
-const LEGACY_TIER_KEY = "remove_model_tier";
+// "v2" drops fallbacks saved while the full model could not load.
+const TIER_KEY = "remuvo_model_tier_v2";
 const RUNNING_KEY = "remuvo_running_tier";
 const LEGACY_RUNNING_KEY = "remove_running_tier";
 const TIER_NAMES = ["FULL", "MEDIUM", "SMALL"];
@@ -41,7 +40,7 @@ function readNumber(key: string): number | null {
   } catch { return null; }
 }
 function writeNumber(key: string, value: number | null) {
-  const legacy = key === TIER_KEY ? LEGACY_TIER_KEY : key === RUNNING_KEY ? LEGACY_RUNNING_KEY : null;
+  const legacy = key === RUNNING_KEY ? LEGACY_RUNNING_KEY : null;
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, String(value));
@@ -54,7 +53,7 @@ function startingTier(): Tier {
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
   // Phones get the smallest model: the 512px BiRefNet crashed the tab on a real phone.
   const byDevice = phone || (memory !== undefined && memory <= 4) ? 2 : 0;
-  const saved = readNumber(TIER_KEY) ?? readNumber(LEGACY_TIER_KEY);
+  const saved = readNumber(TIER_KEY);
   const validSaved = saved !== null && saved >= 0 && saved <= 2 ? saved : 0;
   return Math.max(byDevice, validSaved) as Tier;
 }
@@ -74,8 +73,6 @@ export default function App() {
   const inputRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<File | null>(null);
   const sourceUrlRef = useRef("");
-  // Whether the current run feeds the AI a brightened copy.
-  const brightRef = useRef(false);
   // Bumped on every new run, cancel or image change so late results are ignored.
   const jobRef = useRef(0);
   const matterRef = useRef<Worker | null>(null);
@@ -88,7 +85,6 @@ export default function App() {
   const [cutout, setCutout] = useState<{ original: ImageBitmap; mask: ImageBitmap } | null>(null);
   const [edits, setEdits] = useState<Edits>(DEFAULT_EDITS);
   const [saving, setSaving] = useState(false);
-  const [brightened, setBrightened] = useState(false);
   const [tier, setTier] = useState<Tier>(2);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -253,7 +249,6 @@ export default function App() {
       setCutout({ original, mask });
       writeNumber(RUNNING_KEY, null);
       setTier(message.tier);
-      setBrightened(brightRef.current);
       setDevice(message.device);
       setStatus(`Done · ${message.width.toLocaleString()} × ${message.height.toLocaleString()}`);
       setProgress(100);
@@ -291,9 +286,8 @@ export default function App() {
     setStatus("Image ready · original resolution will be preserved");
   }
 
-  async function processImage(brighten = false) {
+  async function processImage() {
     if (!file || !workerRef.current || busy) return;
-    brightRef.current = brighten;
     discardCutout();
     setDevice(null);
     const job = ++jobRef.current;
@@ -310,7 +304,7 @@ export default function App() {
       if (pixels > maxPixels) {
         throw new Error(`This image is too large for this device. Please use an image under ${Math.round(maxPixels / 1_000_000)} megapixels for reliable browser memory usage.`);
       }
-      workerRef.current.postMessage({ file, tier: startingTier(), brighten, precise: !readNumber(REFINE_OFF_KEY) });
+      workerRef.current.postMessage({ file, tier: startingTier(), precise: !readNumber(REFINE_OFF_KEY) });
       setStatus("Starting the AI model…");
     } catch (cause) {
       if (job !== jobRef.current) return;
@@ -435,7 +429,7 @@ export default function App() {
             ) : cutout ? (
               <button className="button-primary" type="button" onClick={download} disabled={saving}><Icon name="download" /> {saving ? "Preparing PNG…" : "Download PNG"}</button>
             ) : (
-              <button className="button-primary" type="button" onClick={() => processImage()} disabled={busy}>
+              <button className="button-primary" type="button" onClick={processImage} disabled={busy}>
                 <Icon name="sparkles" /> {busy ? "Removing background…" : "Remove background"}
               </button>
             )}
@@ -457,14 +451,6 @@ export default function App() {
           )}
 
           {cutout && (
-            <div className="quality">
-              <button className="button-quiet" type="button" onClick={() => processImage(!brightened)}>
-                {brightened ? "Retry without brightening" : "Retry with brighter AI input"}
-              </button>
-            </div>
-          )}
-
-          {cutout && (
             <div className="preview-options" aria-label="Preview background">
               <span>Preview background</span>
               <button type="button" className={previewMode === "checker" ? "selected" : ""} onClick={() => setPreviewMode("checker")}>Transparent</button>
@@ -476,7 +462,7 @@ export default function App() {
           <div className="processing-status" role="status" aria-live="polite">
             <span className={busy ? "status-pulse active" : "status-pulse"} />
             <span>{status}</span>
-            {device && !busy && <span className="device-chip">{TIER_NAMES[tier]} · {device === "webgpu" ? "GPU" : "CPU"}{brightened ? " · BRIGHT" : ""}</span>}
+            {device && !busy && <span className="device-chip">{TIER_NAMES[tier]} · {device === "webgpu" ? "GPU" : "CPU"}</span>}
           </div>
           {busy && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}
           {error && <div className="error-message" role="alert">{error}</div>}

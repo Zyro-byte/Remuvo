@@ -77,7 +77,6 @@ After processing an image, refine the result before exporting:
 - Sharpen mask edges.
 - Undo, redo, and revert brush edits.
 - Preview the cutout on transparent, light, or dark backgrounds.
-- Retry processing with a brighter AI input when the subject is difficult to separate.
 
 ### Export
 
@@ -270,7 +269,7 @@ Remuvo can use its CPU/WASM fallback models. Processing may be slower, especiall
 
 ### The result has missing or unwanted areas
 
-Use the restore and erase brushes to correct the mask. You can also try the brighter-input retry option if the subject is difficult for the model to distinguish from its background.
+Use the restore and erase brushes to correct the mask.
 
 ### An image cannot be opened
 
