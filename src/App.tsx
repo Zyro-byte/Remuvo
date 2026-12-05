@@ -27,6 +27,10 @@ const LEGACY_TIER_KEY = "remove_model_tier";
 const RUNNING_KEY = "remuvo_running_tier";
 const LEGACY_RUNNING_KEY = "remove_running_tier";
 const TIER_NAMES = ["FULL", "MEDIUM", "SMALL"];
+// Set while the second AI runs. Still there on load means the tab crashed in it.
+const REFINING_KEY = "remuvo_refining";
+// Set when this device crashed in the second AI, so it is not started again.
+const REFINE_OFF_KEY = "remuvo_refine_off";
 
 function readNumber(key: string): number | null {
   try {
@@ -74,6 +78,11 @@ export default function App() {
   const brightRef = useRef(false);
   // Bumped on every new run, cancel or image change so late results are ignored.
   const jobRef = useRef(0);
+  const matterRef = useRef<Worker | null>(null);
+  // Second pass: progress while it runs (null when idle) and its finished mask.
+  const [refining, setRefining] = useState<number | null>(null);
+  const [preciseMask, setPreciseMask] = useState<ImageBitmap | null>(null);
+  const [usePrecise, setUsePrecise] = useState(true);
   const [file, setFile] = useState<File | null>(null);
   const [sourceUrl, setSourceUrl] = useState("");
   const [cutout, setCutout] = useState<{ original: ImageBitmap; mask: ImageBitmap } | null>(null);
@@ -119,7 +128,51 @@ export default function App() {
     };
   }
 
+  function stopRefining() {
+    matterRef.current?.terminate();
+    matterRef.current = null;
+    writeNumber(REFINING_KEY, null);
+    setRefining(null);
+  }
+
+  function startRefining(photo: File, mask: Blob, job: number) {
+    if (readNumber(REFINE_OFF_KEY)) return;
+    // Free the first model's memory before loading the second one.
+    restartWorker();
+    const worker = new Worker(new URL("./matting.worker.ts", import.meta.url), { type: "module" });
+    matterRef.current = worker;
+    const giveUp = () => {
+      if (job !== jobRef.current) return;
+      stopRefining();
+      setStatus("Done · precise edges weren't available this time");
+    };
+    worker.onmessage = async (event) => {
+      if (job !== jobRef.current || matterRef.current !== worker) return;
+      const message = event.data;
+      if (message.type === "progress") {
+        setRefining(message.progress);
+      } else if (message.type === "done") {
+        try {
+          const bitmap = await createImageBitmap(message.mask);
+          if (job !== jobRef.current || matterRef.current !== worker) return bitmap.close();
+          setPreciseMask(bitmap);
+          setUsePrecise(true);
+          stopRefining();
+        } catch { giveUp(); }
+      } else {
+        console.warn("Precise edges failed.", message.message);
+        giveUp();
+      }
+    };
+    worker.onerror = (event) => { event.preventDefault(); giveUp(); };
+    writeNumber(REFINING_KEY, 1);
+    setRefining(0);
+    worker.postMessage({ file: photo, mask });
+  }
+
   function discardCutout() {
+    stopRefining();
+    setPreciseMask((current) => { current?.close(); return null; });
     setCutout((current) => {
       current?.original.close();
       current?.mask.close();
@@ -152,6 +205,11 @@ export default function App() {
       }
       link.href = appIcon;
     }
+    if (readNumber(REFINING_KEY) !== null) {
+      writeNumber(REFINING_KEY, null);
+      writeNumber(REFINE_OFF_KEY, 1);
+      setError("The page closed while making edges precise, probably out of memory. This step is now off on this device.");
+    }
     const crashed = readNumber(RUNNING_KEY) ?? readNumber(LEGACY_RUNNING_KEY);
     if (crashed !== null && crashed >= 0 && crashed <= 2) {
       writeNumber(RUNNING_KEY, null);
@@ -159,7 +217,7 @@ export default function App() {
       setError("The last run closed the page, probably out of memory. This device will now use a smaller model. Please try again.");
     }
     // A normal reload or close is not a crash.
-    const leaving = () => writeNumber(RUNNING_KEY, null);
+    const leaving = () => { writeNumber(RUNNING_KEY, null); writeNumber(REFINING_KEY, null); };
     window.addEventListener("pagehide", leaving);
     // Ask the browser not to evict the downloaded model.
     void navigator.storage?.persist?.().catch(() => {});
@@ -173,6 +231,8 @@ export default function App() {
       window.removeEventListener("drop", blockDrop);
       workerRef.current?.terminate();
       workerRef.current = null;
+      matterRef.current?.terminate();
+      matterRef.current = null;
       if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
     };
   }, []);
@@ -198,6 +258,7 @@ export default function App() {
       setStatus(`Done · ${message.width.toLocaleString()} × ${message.height.toLocaleString()}`);
       setProgress(100);
       setBusy(false);
+      startRefining(currentFile, message.mask, job);
     } catch (cause) {
       if (job !== jobRef.current) return;
       writeNumber(RUNNING_KEY, null);
@@ -249,7 +310,7 @@ export default function App() {
       if (pixels > maxPixels) {
         throw new Error(`This image is too large for this device. Please use an image under ${Math.round(maxPixels / 1_000_000)} megapixels for reliable browser memory usage.`);
       }
-      workerRef.current.postMessage({ file, tier: startingTier(), brighten });
+      workerRef.current.postMessage({ file, tier: startingTier(), brighten, precise: !readNumber(REFINE_OFF_KEY) });
       setStatus("Starting the AI model…");
     } catch (cause) {
       if (job !== jobRef.current) return;
@@ -286,7 +347,12 @@ export default function App() {
     setSaving(true);
     setError("");
     try {
-      const blob = await exportPng(cutout.original, cutout.mask, edits, edits.strokes);
+      const blob = await exportPng(
+        cutout.original,
+        preciseMask && usePrecise ? preciseMask : cutout.mask,
+        preciseMask && usePrecise ? { ...edits, solid: false, sharpen: false } : edits,
+        edits.strokes
+      );
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
@@ -346,7 +412,7 @@ export default function App() {
           ) : (
             <>
               {cutout ? (
-                <Editor original={cutout.original} mask={cutout.mask} background={previewMode} edits={edits} onChange={setEdits} />
+                <Editor original={cutout.original} mask={preciseMask && usePrecise ? preciseMask : cutout.mask} precise={preciseMask !== null && usePrecise} background={previewMode} edits={edits} onChange={setEdits} />
               ) : (
                 <div className="preview-grid single">
                   <div className="preview-panel">
@@ -374,6 +440,21 @@ export default function App() {
               </button>
             )}
           </div>
+
+          {cutout && refining !== null && (
+            <div className="refining">
+              <span>Making it more precise… you can skip this.</span>
+              <div className="progress-track" role="progressbar" aria-label="Making edges precise" aria-valuenow={Math.round(refining)}><span style={{ width: `${refining}%` }} /></div>
+              <button className="button-quiet" type="button" onClick={stopRefining}>Skip</button>
+            </div>
+          )}
+
+          {preciseMask && (
+            <div className="preview-options" aria-label="Edge precision">
+              <button type="button" aria-pressed={usePrecise} className={usePrecise ? "selected" : ""} onClick={() => setUsePrecise(true)}>Precise edges</button>
+              <button type="button" aria-pressed={!usePrecise} className={!usePrecise ? "selected" : ""} onClick={() => setUsePrecise(false)}>First result</button>
+            </div>
+          )}
 
           {cutout && (
             <div className="quality">

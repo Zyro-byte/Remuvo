@@ -1,4 +1,5 @@
 import { AutoModel, AutoProcessor, RawImage, env, pipeline } from "@huggingface/transformers";
+import { MATTING_BYTES, prefetchMattingModel } from "./matting";
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
@@ -14,10 +15,12 @@ const MODELS = [
   { id: "onnx-community/ormbg-ONNX", revision: "main" }
 ] as const;
 const MAX_INPUT_SIDE = 1536;
+// Rough download sizes, so both models can share one progress bar.
+const MODEL_BYTES = [123_000_000, 94_000_000, 44_000_000];
 
 type Device = "webgpu" | "wasm";
 type Runtime = { tier: Tier; device: Device; model: any; processor: any };
-type WorkerInput = { file: File; tier: Tier; brighten: boolean };
+type WorkerInput = { file: File; tier: Tier; brighten: boolean; precise: boolean };
 type WorkerOutput =
   | { type: "status"; message: string; progress?: number }
   | { type: "trying"; tier: Tier }
@@ -32,10 +35,16 @@ function report(message: string, progress?: number) {
   self.postMessage({ type: "status", message, progress } satisfies WorkerOutput);
 }
 
+// Share of the progress bar already filled by the second model's download.
+let downloaded = 0;
+let extra = 0;
+let loadingTier: Tier = 2;
+
 function progress_callback(event: { status?: string; progress?: number }) {
   // Only the aggregate event drives the bar; per-file events would make it jump backwards.
   if (event.status === "progress_total" && typeof event.progress === "number") {
-    report("Downloading AI model…", event.progress);
+    const size = MODEL_BYTES[loadingTier];
+    report("Downloading AI models…", ((downloaded + (event.progress / 100) * size) / (extra + size)) * 100);
   }
 }
 
@@ -54,6 +63,7 @@ async function canUseWebGpu(): Promise<boolean> {
 
 async function load(tier: Tier): Promise<Runtime> {
   const { id, revision } = MODELS[tier];
+  loadingTier = tier;
   const gpu = tier < 2 && !gpuBroken && (await canUseWebGpu());
   if (tier === 0 && !gpu) throw new Error("This model needs a GPU.");
   const device: Device = gpu ? "webgpu" : "wasm";
@@ -143,8 +153,20 @@ async function forgetOtherModels(keep: Tier) {
 }
 
 self.onmessage = async (event: MessageEvent<WorkerInput>) => {
-  const { file, brighten } = event.data;
+  const { file, brighten, precise } = event.data;
   try {
+    if (precise) {
+      try {
+        await prefetchMattingModel((loaded) => {
+          extra = MATTING_BYTES;
+          downloaded = loaded;
+          report("Downloading AI models…", (loaded / (MATTING_BYTES + MODEL_BYTES[event.data.tier])) * 100);
+        });
+      } catch (error) {
+        // The second pass downloads it again if needed; the cutout does not depend on it.
+        console.warn("Could not download the precision model yet.", error);
+      }
+    }
     report("Preparing your image…");
     const { image, width, height } = await readImage(file, brighten);
     let tier = event.data.tier;

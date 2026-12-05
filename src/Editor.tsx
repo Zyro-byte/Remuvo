@@ -12,11 +12,13 @@ type Props = {
   original: ImageBitmap;
   mask: ImageBitmap;
   background: string;
+  /** The mask already has finished edges, so they must not be hardened or snapped. */
+  precise: boolean;
   edits: Edits;
   onChange: (edits: Edits) => void;
 };
 
-export default function Editor({ original, mask, background, edits, onChange }: Props) {
+export default function Editor({ original, mask, background, precise, edits, onChange }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const baseRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef<{ id: number; stroke: Stroke } | null>(null);
@@ -73,9 +75,9 @@ export default function Editor({ original, mask, background, edits, onChange }: 
     base.width = width;
     base.height = height;
     baseRef.current = base;
-    drawBase(base, original, mask, edits);
+    drawBase(base, original, mask, precise ? { ...edits, solid: false, sharpen: false } : edits);
     redraw(edits.strokes);
-  }, [original, mask, edits.strength, edits.solid, edits.sharpen]);
+  }, [original, mask, precise, edits.strength, edits.solid, edits.sharpen]);
 
   useEffect(() => redraw(edits.strokes), [edits.strokes]);
 
@@ -145,10 +147,10 @@ export default function Editor({ original, mask, background, edits, onChange }: 
         <button type="button" disabled={!canRevert} onClick={() => applyEdits(DEFAULT_EDITS)}>Revert</button>
       </div>
 
-      <div className="preview-options" aria-label="Edge settings">
+      {!precise && <div className="preview-options" aria-label="Edge settings">
         <button type="button" aria-pressed={edits.solid} className={edits.solid ? "selected" : ""} onClick={() => applyEdits({ ...edits, solid: !edits.solid })}>Solid cutout</button>
         <button type="button" aria-pressed={edits.sharpen} className={edits.sharpen ? "selected" : ""} onClick={() => applyEdits({ ...edits, sharpen: !edits.sharpen })}>Sharpen edges</button>
-      </div>
+      </div>}
 
       {tool !== "move" && (
         <label className="slider">
