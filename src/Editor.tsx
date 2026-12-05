@@ -67,17 +67,6 @@ export default function Editor({ original, mask, background, precise, edits, onC
     onChange(next);
   }
 
-  // One drag of the strength slider is one undo step, not one per tick.
-  const slidingRef = useRef(false);
-  const endSlide = () => { slidingRef.current = false; };
-
-  function slide(strength: number) {
-    const next = { ...edits, strength };
-    if (slidingRef.current) onChange(next);
-    else applyEdits(next);
-    slidingRef.current = true;
-  }
-
   function undo() {
     if (!past.length) return;
     const previous = past[past.length - 1];
@@ -94,7 +83,7 @@ export default function Editor({ original, mask, background, precise, edits, onC
     onChange(next);
   }
 
-  const canRevert = edits.strokes.length > 0 || edits.strength !== DEFAULT_EDITS.strength || !edits.solid || !edits.sharpen;
+  const canRevert = edits.strokes.length > 0;
 
   const scale = Math.min(1, PREVIEW_SIDE / Math.max(original.width, original.height));
   const width = Math.max(1, Math.round(original.width * scale));
@@ -218,11 +207,9 @@ export default function Editor({ original, mask, background, precise, edits, onC
       <div ref={ringRef} className="brush-ring" aria-hidden="true" />
 
       <div className="preview-options" aria-label="Zoom">
-        <span>Zoom</span>
         {ZOOMS.map((level) => (
           <button key={level} type="button" aria-pressed={zoom === level} className={zoom === level ? "selected" : ""} onClick={() => chooseZoom(level)}>{level}×</button>
         ))}
-        {zoom > 1 && <span>Use Move to scroll around.</span>}
       </div>
 
       <div className="preview-options" aria-label="Brush tools">
@@ -236,21 +223,11 @@ export default function Editor({ original, mask, background, precise, edits, onC
 
       {hint && <p className="note" role="status">{hint}</p>}
 
-      {!precise && <div className="preview-options" aria-label="Edge settings">
-        <button type="button" aria-pressed={edits.solid} className={edits.solid ? "selected" : ""} onClick={() => applyEdits({ ...edits, solid: !edits.solid })}>Solid cutout</button>
-        <button type="button" aria-pressed={edits.sharpen} className={edits.sharpen ? "selected" : ""} onClick={() => applyEdits({ ...edits, sharpen: !edits.sharpen })}>Sharpen edges</button>
-      </div>}
-
       {isBrush && (
         <label className="slider">
-          <span>Brush size</span>
-          <input type="range" min={8} max={100} value={brush} onChange={(event) => setBrush(Number(event.target.value))} />
+          <input type="range" aria-label="Brush size" min={8} max={100} value={brush} onChange={(event) => setBrush(Number(event.target.value))} />
         </label>
       )}
-      {precise ? <p className="note">Switch to First result to use keep less / keep more.</p> : <label className="slider">
-        <span>Cutout: keep less ↔ keep more</span>
-        <input type="range" min={-100} max={100} step={5} value={edits.strength} onChange={(event) => slide(Number(event.target.value))} onPointerUp={endSlide} onPointerCancel={endSlide} onKeyUp={endSlide} onBlur={endSlide} />
-      </label>}
     </div>
   );
 }

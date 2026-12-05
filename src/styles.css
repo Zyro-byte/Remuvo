@@ -105,3 +105,5 @@ h1, h2, p { margin: 0; }
 .edit-frame.zoomed { display: block; overflow: auto; -webkit-overflow-scrolling: touch; }
 .edit-frame.zoomed canvas { max-width: none; max-height: none; }
 .brush-ring { position: fixed; z-index: 10; display: none; transform: translate(-50%, -50%); border: 1.5px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #000; pointer-events: none; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.editor .edit-frame { margin-top: 0; }

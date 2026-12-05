@@ -76,8 +76,6 @@ After processing an image, refine the result before exporting:
 - Zoom in while painting, with an outline showing the brush size.
 - Paste an image from the clipboard.
 - Restore parts of the original image.
-- Adjust mask strength.
-- Sharpen mask edges.
 - Undo, redo, and revert brush edits.
 - Preview the cutout on transparent, light, or dark backgrounds.
 
@@ -226,8 +224,7 @@ Once the cutout is ready, use the editor to improve the mask:
 1. Select the erase or restore brush.
 2. Adjust the brush size.
 3. Paint over the areas you want to remove or bring back.
-4. Adjust the mask strength or edge sharpening if needed.
-5. Switch the preview background to check the result against light or dark surfaces.
+4. Switch the preview background to check the result against light or dark surfaces.
 
 ### Exporting
 
