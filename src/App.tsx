@@ -485,10 +485,10 @@ export default function App() {
           onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
           onDrop={(event) => { event.preventDefault(); setDragging(false); if (!busy) chooseFile(event.dataTransfer.files[0]); }}
         >
-          {!cutout && <header className="card-header">
+          <header className="card-header">
             <h2>{file ? "Your image." : "Add an image."}</h2>
             <p>{file ? "Processed on this device." : "Most image formats, with a device-aware size limit."}</p>
-          </header>}
+          </header>
 
           {!file ? (
             <button
@@ -548,8 +548,9 @@ export default function App() {
 
           {cutout && refining !== null && (
             <div className="refining">
+              <span>Making it more precise… you can skip this.</span>
               <div className="progress-track" role="progressbar" aria-label="Making edges precise" aria-valuenow={Math.round(refining)}><span style={{ width: `${refining}%` }} /></div>
-              <button className="button-quiet" type="button" onClick={stopRefining}>Skip precise edges</button>
+              <button className="button-quiet" type="button" onClick={stopRefining}>Skip</button>
             </div>
           )}
 
@@ -562,13 +563,14 @@ export default function App() {
 
           {cutout && (
             <div className="preview-options" aria-label="Preview background">
+              <span>Preview background</span>
               <button type="button" className={previewMode === "checker" ? "selected" : ""} onClick={() => setPreviewMode("checker")}>Transparent</button>
               <button type="button" className={previewMode === "light" ? "selected" : ""} onClick={() => setPreviewMode("light")}>Light</button>
               <button type="button" className={previewMode === "dark" ? "selected" : ""} onClick={() => setPreviewMode("dark")}>Dark</button>
             </div>
           )}
 
-          <div className={cutout ? "visually-hidden" : "processing-status"} role="status" aria-live="polite">
+          <div className="processing-status" role="status" aria-live="polite">
             <span className={busy ? "status-pulse active" : "status-pulse"} />
             <span>{status}</span>
             {device && !busy && <span className="device-chip">{usedMax ? "MAX" : TIER_NAMES[tier]} · {device === "webgpu" ? "GPU" : "CPU"}</span>}

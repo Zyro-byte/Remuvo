@@ -207,9 +207,11 @@ export default function Editor({ original, mask, background, precise, edits, onC
       <div ref={ringRef} className="brush-ring" aria-hidden="true" />
 
       <div className="preview-options" aria-label="Zoom">
+        <span>Zoom</span>
         {ZOOMS.map((level) => (
           <button key={level} type="button" aria-pressed={zoom === level} className={zoom === level ? "selected" : ""} onClick={() => chooseZoom(level)}>{level}×</button>
         ))}
+        {zoom > 1 && <span>Use Move to scroll around.</span>}
       </div>
 
       <div className="preview-options" aria-label="Brush tools">
@@ -225,7 +227,8 @@ export default function Editor({ original, mask, background, precise, edits, onC
 
       {isBrush && (
         <label className="slider">
-          <input type="range" aria-label="Brush size" min={8} max={100} value={brush} onChange={(event) => setBrush(Number(event.target.value))} />
+          <span>Brush size</span>
+          <input type="range" min={8} max={100} value={brush} onChange={(event) => setBrush(Number(event.target.value))} />
         </label>
       )}
     </div>
