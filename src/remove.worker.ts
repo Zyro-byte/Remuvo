@@ -163,6 +163,9 @@ async function readImage(file: File) {
   return { image, width, height };
 }
 
+// Chrome, Safari and Firefox wording for a failed download.
+const NETWORK_ERROR = /failed to fetch|load failed|networkerror|network error/i;
+
 // Keep one model on the device: delete the files of every other one.
 async function forgetOtherModels(keep: string) {
   try {
@@ -225,7 +228,8 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
         self.postMessage({ type: "done", mask, width, height, device: runtime.device, tier, max: false } satisfies WorkerOutput);
         return;
       } catch (error) {
-        if (tier === 2) throw error;
+        // A bad connection says nothing about the device, so do not downgrade it for good.
+        if (tier === 2 || NETWORK_ERROR.test(String(error))) throw error;
         console.warn(`Model tier ${tier} failed; trying a smaller one.`, error);
         await runtime?.model.dispose?.().catch(() => {});
         // Also covers a failure while loading, when no runtime exists yet.
@@ -247,7 +251,9 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
       type: "error",
       message: outOfMemory
         ? "This device ran out of memory. Close other tabs and apps, then try again."
-        : `Could not remove this background: ${message}`
+        : NETWORK_ERROR.test(message)
+          ? "The AI model couldn't be downloaded. Check your connection and try again."
+          : `Could not remove this background: ${message}`
     } satisfies WorkerOutput);
   }
 };

@@ -10,7 +10,7 @@ export async function loadImage(file: File, maxPixels: number): Promise<File> {
   if (!file.type.startsWith("image/") && !EXTENSIONS.test(file.name)) {
     throw new Error("That file is not an image.");
   }
-  if (PASSTHROUGH.includes(file.type)) return file;
+  const passthrough = PASSTHROUGH.includes(file.type);
 
   const isSvg = file.type === "image/svg+xml" || /\.svg$/i.test(file.name);
   // An <img> needs the SVG type to render it.
@@ -32,9 +32,11 @@ export async function loadImage(file: File, maxPixels: number): Promise<File> {
       width = Math.max(1, Math.round(width * scale));
       height = Math.max(1, Math.round(height * scale));
     }
+    // Size is checked for every format, before the preview decodes a huge image.
     if (width * height > maxPixels) {
       throw new Error(`This image is too large for this device. Please use an image under ${Math.round(maxPixels / 1_000_000)} megapixels.`);
     }
+    if (passthrough) return file;
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;

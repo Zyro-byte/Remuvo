@@ -70,6 +70,20 @@ export default function Editor({ original, mask, background, precise, edits, onC
     if (canvasRef.current && baseRef.current) compose(canvasRef.current, baseRef.current, original, strokes);
   }
 
+  // iOS caps total canvas memory and frees it late unless the size is zeroed.
+  // Declared before the drawing effect: React's development mode runs this
+  // cleanup and then mounts again, so the size has to be restored before drawing.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (canvas) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    return () => {
+      for (const item of [canvas, baseRef.current]) if (item) item.width = item.height = 0;
+    };
+  }, [width, height]);
+
   useEffect(() => {
     const base = baseRef.current ?? document.createElement("canvas");
     base.width = width;
@@ -80,14 +94,6 @@ export default function Editor({ original, mask, background, precise, edits, onC
   }, [original, mask, precise, edits.strength, edits.solid, edits.sharpen]);
 
   useEffect(() => redraw(edits.strokes), [edits.strokes]);
-
-  // iOS caps total canvas memory and frees it late unless the size is zeroed.
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    return () => {
-      for (const item of [canvas, baseRef.current]) if (item) item.width = item.height = 0;
-    };
-  }, []);
 
   function pointAt(event: PointerEvent<HTMLCanvasElement>) {
     const box = event.currentTarget.getBoundingClientRect();

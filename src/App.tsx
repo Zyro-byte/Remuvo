@@ -96,6 +96,8 @@ export default function App() {
   const sourceUrlRef = useRef("");
   // Bumped on every new run, cancel or image change so late results are ignored.
   const jobRef = useRef(0);
+  // Orders file picks, so a rejected file leaves the current run alone.
+  const pickRef = useRef(0);
   const matterRef = useRef<Worker | null>(null);
   // Second pass: progress while it runs (null when idle) and its finished mask.
   const [refining, setRefining] = useState<number | null>(null);
@@ -303,16 +305,17 @@ export default function App() {
 
   async function chooseFile(picked?: File) {
     if (!picked) return;
-    const job = ++jobRef.current;
+    const pick = ++pickRef.current;
     setError("");
     let nextFile: File;
     try {
       nextFile = await loadImage(picked, maxPixelsForDevice());
     } catch (cause) {
-      if (job === jobRef.current) setError(cause instanceof Error ? cause.message : "Could not read this image.");
+      if (pick === pickRef.current) setError(cause instanceof Error ? cause.message : "Could not read this image.");
       return;
     }
-    if (job !== jobRef.current) return;
+    if (pick !== pickRef.current) return;
+    jobRef.current += 1;
     setError("");
     setDevice(null);
     setProgress(0);
@@ -364,6 +367,7 @@ export default function App() {
 
   function clearImage() {
     jobRef.current += 1;
+    pickRef.current += 1;
     if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
     sourceUrlRef.current = "";
     discardCutout();
