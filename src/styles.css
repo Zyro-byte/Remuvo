@@ -100,3 +100,4 @@ h1, h2, p { margin: 0; }
 
 .refining { display: grid; justify-items: center; gap: 4px; margin-top: 16px; color: var(--dim); font-size: 13px; text-align: center; }
 .refining .progress-track { width: 100%; margin-bottom: 8px; }
+.note { margin-top: 10px; color: var(--dim); font-size: 13px; text-align: center; }

@@ -10,7 +10,9 @@ type WorkerMessage =
   | { type: "status"; message: string; progress?: number }
   | { type: "error"; message: string }
   | { type: "trying"; tier: Tier }
-  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier };
+  | { type: "trying-max" }
+  | { type: "max-failed" }
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean };
 
 // Keep full-resolution canvas work within a safer memory budget on each device.
 function maxPixelsForDevice(): number {
@@ -30,6 +32,17 @@ const TIER_NAMES = ["FULL", "MEDIUM", "SMALL"];
 const REFINING_KEY = "remuvo_refining";
 // Set when this device crashed in the second AI, so it is not started again.
 const REFINE_OFF_KEY = "remuvo_refine_off";
+// The user's choice of the optional 520 MB model.
+const MAX_KEY = "remuvo_max_quality";
+// Stored under RUNNING_KEY while that model runs, so a crash turns it off.
+const MAX_RUNNING = 3;
+
+// Computers only: the model is far too large for phones.
+function canOfferMax() {
+  const phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+    || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+  return !phone && "gpu" in navigator;
+}
 
 function readNumber(key: string): number | null {
   try {
@@ -80,6 +93,9 @@ export default function App() {
   const [refining, setRefining] = useState<number | null>(null);
   const [preciseMask, setPreciseMask] = useState<ImageBitmap | null>(null);
   const [usePrecise, setUsePrecise] = useState(true);
+  const [maxQuality, setMaxQuality] = useState(() => canOfferMax() && readNumber(MAX_KEY) === 1);
+  const [usedMax, setUsedMax] = useState(false);
+  const [maxNote, setMaxNote] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [sourceUrl, setSourceUrl] = useState("");
   const [cutout, setCutout] = useState<{ original: ImageBitmap; mask: ImageBitmap } | null>(null);
@@ -104,6 +120,11 @@ export default function App() {
         setProgress(typeof message.progress === "number" ? Math.max(0, Math.min(100, message.progress)) : 0);
       } else if (message.type === "trying") {
         writeNumber(RUNNING_KEY, message.tier);
+      } else if (message.type === "trying-max") {
+        writeNumber(RUNNING_KEY, MAX_RUNNING);
+      } else if (message.type === "max-failed") {
+        writeNumber(RUNNING_KEY, null);
+        setMaxNote("Max quality didn't work on this computer, so the standard model was used.");
       } else if (message.type === "error") {
         writeNumber(RUNNING_KEY, null);
         // A fresh worker releases the memory held by the failed run.
@@ -111,7 +132,7 @@ export default function App() {
         fail(message.message, "Processing stopped");
       } else {
         // Remember a fallback so this device keeps a single model.
-        if (message.tier > startingTier()) writeNumber(TIER_KEY, message.tier);
+        if (!message.max && message.tier > startingTier()) writeNumber(TIER_KEY, message.tier);
         void showResult(message, jobRef.current);
       }
     };
@@ -207,7 +228,12 @@ export default function App() {
       setError("The page closed while making edges precise, probably out of memory. This step is now off on this device.");
     }
     const crashed = readNumber(RUNNING_KEY) ?? readNumber(LEGACY_RUNNING_KEY);
-    if (crashed !== null && crashed >= 0 && crashed <= 2) {
+    if (crashed === MAX_RUNNING) {
+      writeNumber(RUNNING_KEY, null);
+      writeNumber(MAX_KEY, null);
+      setMaxQuality(false);
+      setError("The page closed while running Max quality, so it has been turned off.");
+    } else if (crashed !== null && crashed >= 0 && crashed <= 2) {
       writeNumber(RUNNING_KEY, null);
       writeNumber(TIER_KEY, Math.min(2, crashed + 1));
       setError("The last run closed the page, probably out of memory. This device will now use a smaller model. Please try again.");
@@ -249,6 +275,7 @@ export default function App() {
       setCutout({ original, mask });
       writeNumber(RUNNING_KEY, null);
       setTier(message.tier);
+      setUsedMax(message.max);
       setDevice(message.device);
       setStatus(`Done · ${message.width.toLocaleString()} × ${message.height.toLocaleString()}`);
       setProgress(100);
@@ -289,6 +316,7 @@ export default function App() {
   async function processImage() {
     if (!file || !workerRef.current || busy) return;
     discardCutout();
+    setMaxNote("");
     setDevice(null);
     const job = ++jobRef.current;
     setError("");
@@ -304,7 +332,7 @@ export default function App() {
       if (pixels > maxPixels) {
         throw new Error(`This image is too large for this device. Please use an image under ${Math.round(maxPixels / 1_000_000)} megapixels for reliable browser memory usage.`);
       }
-      workerRef.current.postMessage({ file, tier: startingTier(), precise: !readNumber(REFINE_OFF_KEY) });
+      workerRef.current.postMessage({ file, tier: startingTier(), precise: !readNumber(REFINE_OFF_KEY), max: maxQuality });
       setStatus("Starting the AI model…");
     } catch (cause) {
       if (job !== jobRef.current) return;
@@ -420,6 +448,20 @@ export default function App() {
 
           <input ref={inputRef} type="file" accept={ACCEPT} hidden onChange={(event) => { chooseFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
 
+          {file && canOfferMax() && (
+            <div className="preview-options" aria-label="Model quality">
+              <button
+                type="button"
+                aria-pressed={maxQuality}
+                className={maxQuality ? "selected" : ""}
+                disabled={busy}
+                onClick={() => { writeNumber(MAX_KEY, maxQuality ? null : 1); setMaxQuality(!maxQuality); }}
+              >Max quality · 520 MB download</button>
+              {cutout && maxQuality !== usedMax && <button type="button" onClick={processImage}>Run again</button>}
+            </div>
+          )}
+          {maxNote && <p className="note" role="status">{maxNote}</p>}
+
           <div className="editor-actions">
             {file && (busy
               ? <button className="button-quiet" type="button" onClick={cancelProcessing}>Cancel</button>
@@ -462,7 +504,7 @@ export default function App() {
           <div className="processing-status" role="status" aria-live="polite">
             <span className={busy ? "status-pulse active" : "status-pulse"} />
             <span>{status}</span>
-            {device && !busy && <span className="device-chip">{TIER_NAMES[tier]} · {device === "webgpu" ? "GPU" : "CPU"}</span>}
+            {device && !busy && <span className="device-chip">{usedMax ? "MAX" : TIER_NAMES[tier]} · {device === "webgpu" ? "GPU" : "CPU"}</span>}
           </div>
           {busy && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}
           {error && <div className="error-message" role="alert">{error}</div>}

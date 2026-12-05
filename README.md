@@ -192,6 +192,7 @@ Remuvo uses multiple model tiers so it can adapt to different devices and proces
 | [BiRefNet Lite WebGPU](https://huggingface.co/wonfy/BiRefNet_lite-ONNX-webgpu) | Preferred larger model for supported WebGPU devices |
 | [BiRefNet Lite 512](https://huggingface.co/studioludens/birefnet-lite-512) | Smaller BiRefNet fallback |
 | [ORMBG ONNX](https://huggingface.co/onnx-community/ormbg-ONNX) | Smallest fallback tier, also used for phones |
+| [BiRefNet full](https://huggingface.co/wonfy/BiRefNet-ONNX-webgpu) (MIT) | Optional Max quality on computers with WebGPU, about 520 MB |
 | [ViTMatte small](https://huggingface.co/Xenova/vitmatte-small-composition-1k) (Apache-2.0 original) | Optional second pass that makes edges more precise; can be skipped |
 
 ### Model selection

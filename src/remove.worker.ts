@@ -15,16 +15,21 @@ const MODELS = [
   { id: "onnx-community/ormbg-ONNX", revision: "main" }
 ] as const;
 const MAX_INPUT_SIDE = 1536;
+// Optional full BiRefNet for computers with a capable GPU (MIT, about 520 MB).
+const MAX_MODEL = "wonfy/BiRefNet-ONNX-webgpu";
+const MAX_BYTES = 520_000_000;
 // Rough download sizes, so both models can share one progress bar.
 const MODEL_BYTES = [123_000_000, 94_000_000, 44_000_000];
 
 type Device = "webgpu" | "wasm";
 type Runtime = { tier: Tier; device: Device; model: any; processor: any };
-type WorkerInput = { file: File; tier: Tier; precise: boolean };
+type WorkerInput = { file: File; tier: Tier; precise: boolean; max: boolean };
 type WorkerOutput =
   | { type: "status"; message: string; progress?: number }
   | { type: "trying"; tier: Tier }
-  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier }
+  | { type: "trying-max" }
+  | { type: "max-failed" }
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean }
   | { type: "error"; message: string };
 
 let runtime: Runtime | null = null;
@@ -39,6 +44,7 @@ function report(message: string, progress?: number) {
 let downloaded = 0;
 let extra = 0;
 let loadingTier: Tier = 2;
+let loadingMax = false;
 // Progress events also fire when files come from the cache, which is not a download.
 let saved = false;
 
@@ -54,7 +60,7 @@ async function isSaved(id: string) {
 function progress_callback(event: { status?: string; progress?: number }) {
   // Only the aggregate event drives the bar; per-file events would make it jump backwards.
   if (event.status === "progress_total" && typeof event.progress === "number") {
-    const size = MODEL_BYTES[loadingTier];
+    const size = loadingMax ? MAX_BYTES : MODEL_BYTES[loadingTier];
     report(saved ? "Loading the saved AI model…" : "Downloading AI models…", ((downloaded + (event.progress / 100) * size) / (extra + size)) * 100);
   }
 }
@@ -102,6 +108,18 @@ async function load(tier: Tier): Promise<Runtime> {
   return { tier, device, model, processor };
 }
 
+async function loadMax(): Promise<Runtime> {
+  if (!(await canUseWebGpu())) throw new Error("This model needs a GPU.");
+  loadingMax = true;
+  saved = await isSaved(MAX_MODEL);
+  const [model, processor] = await Promise.all([
+    AutoModel.from_pretrained(MAX_MODEL, { device: "webgpu", dtype: "fp32", model_file_name: "model_fp16", progress_callback } as any),
+    AutoProcessor.from_pretrained(MAX_MODEL, { progress_callback } as any)
+  ]);
+  // Same inputs and outputs as tier 0.
+  return { tier: 0, device: "webgpu", model, processor };
+}
+
 async function predictMask({ tier, model, processor }: Runtime, image: RawImage): Promise<Blob> {
   if (tier === 2) {
     const result = await model(image);
@@ -146,24 +164,25 @@ async function readImage(file: File) {
 }
 
 // Keep one model on the device: delete the files of every other one.
-async function forgetOtherModels(keep: Tier) {
+async function forgetOtherModels(keep: string) {
   try {
     const cache = await caches.open("transformers-cache");
     for (const request of await cache.keys()) {
-      if (MODELS.some(({ id }, tier) => tier !== keep && request.url.includes(`${id}/`))) await cache.delete(request);
+      const ids = [...MODELS.map(({ id }) => id), MAX_MODEL];
+      if (ids.some((id) => id !== keep && request.url.includes(`${id}/`))) await cache.delete(request);
     }
   } catch {}
 }
 
 self.onmessage = async (event: MessageEvent<WorkerInput>) => {
-  const { file, precise } = event.data;
+  const { file, precise, max } = event.data;
   try {
     if (precise) {
       try {
         await prefetchMattingModel((loaded) => {
           extra = MATTING_BYTES;
           downloaded = loaded;
-          report("Downloading AI models…", (loaded / (MATTING_BYTES + MODEL_BYTES[event.data.tier])) * 100);
+          report("Downloading AI models…", (loaded / (MATTING_BYTES + (max ? MAX_BYTES : MODEL_BYTES[event.data.tier]))) * 100);
         });
       } catch (error) {
         // The second pass downloads it again if needed; the cutout does not depend on it.
@@ -172,6 +191,26 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
     }
     report("Preparing your image…");
     const { image, width, height } = await readImage(file);
+    if (max) {
+      let full: Runtime | null = null;
+      try {
+        self.postMessage({ type: "trying-max" } satisfies WorkerOutput);
+        report("Loading the max quality model…");
+        full = await loadMax();
+        report("Removing the background…");
+        const mask = await predictMask(full, image);
+        await forgetOtherModels(MAX_MODEL);
+        self.postMessage({ type: "done", mask, width, height, device: "webgpu", tier: 0, max: true } satisfies WorkerOutput);
+        return;
+      } catch (error) {
+        console.warn("The max quality model failed; using the standard one.", error);
+        self.postMessage({ type: "max-failed" } satisfies WorkerOutput);
+        report("Max quality didn't work here. Using the standard model…");
+      } finally {
+        loadingMax = false;
+        await full?.model.dispose?.().catch(() => {});
+      }
+    }
     let tier = event.data.tier;
     for (;;) {
       try {
@@ -182,8 +221,8 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
         tier = runtime.tier;
         report("Removing the background…");
         const mask = await predictMask(runtime, image);
-        await forgetOtherModels(tier);
-        self.postMessage({ type: "done", mask, width, height, device: runtime.device, tier } satisfies WorkerOutput);
+        await forgetOtherModels(MODELS[tier].id);
+        self.postMessage({ type: "done", mask, width, height, device: runtime.device, tier, max: false } satisfies WorkerOutput);
         return;
       } catch (error) {
         if (tier === 2) throw error;
