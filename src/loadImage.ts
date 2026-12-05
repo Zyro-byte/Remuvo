@@ -42,6 +42,7 @@ export async function loadImage(file: File, maxPixels: number): Promise<File> {
     if (!context) throw new Error("Your browser could not create an image canvas.");
     context.drawImage(image, 0, 0, width, height);
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    canvas.width = canvas.height = 0; // Free canvas memory now (matters on iOS).
     if (!blob) throw new Error("Could not read this image.");
     return new File([blob], file.name, { type: "image/png" });
   } finally {

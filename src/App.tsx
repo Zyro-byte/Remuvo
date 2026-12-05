@@ -60,6 +60,14 @@ function writeNumber(key: string, value: number | null) {
     if (legacy) localStorage.removeItem(legacy);
   } catch {}
 }
+// iOS can discard a background tab without any event, which must not count as a
+// crash. So the "still running" flags are only stored while the page is visible.
+const running = new Map<string, number>();
+function setRunning(key: string, value: number | null) {
+  if (value === null) running.delete(key);
+  else running.set(key, value);
+  writeNumber(key, document.hidden ? null : value);
+}
 function startingTier(): Tier {
   const phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
     || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
@@ -119,14 +127,14 @@ export default function App() {
         setStatus(message.message);
         setProgress(typeof message.progress === "number" ? Math.max(0, Math.min(100, message.progress)) : 0);
       } else if (message.type === "trying") {
-        writeNumber(RUNNING_KEY, message.tier);
+        setRunning(RUNNING_KEY, message.tier);
       } else if (message.type === "trying-max") {
-        writeNumber(RUNNING_KEY, MAX_RUNNING);
+        setRunning(RUNNING_KEY, MAX_RUNNING);
       } else if (message.type === "max-failed") {
-        writeNumber(RUNNING_KEY, null);
+        setRunning(RUNNING_KEY, null);
         setMaxNote("Max quality didn't work on this computer, so the standard model was used.");
       } else if (message.type === "error") {
-        writeNumber(RUNNING_KEY, null);
+        setRunning(RUNNING_KEY, null);
         // A fresh worker releases the memory held by the failed run.
         restartWorker();
         fail(message.message, "Processing stopped");
@@ -139,7 +147,7 @@ export default function App() {
     // A crashed worker (failed script load, out of memory) never sends a message.
     worker.onerror = (event) => {
       event.preventDefault();
-      writeNumber(RUNNING_KEY, null);
+      setRunning(RUNNING_KEY, null);
       restartWorker();
       fail("The AI engine stopped unexpectedly. Please try again, or use a smaller image.", "Processing stopped");
     };
@@ -148,7 +156,7 @@ export default function App() {
   function stopRefining() {
     matterRef.current?.terminate();
     matterRef.current = null;
-    writeNumber(REFINING_KEY, null);
+    setRunning(REFINING_KEY, null);
     setRefining(null);
   }
 
@@ -182,7 +190,7 @@ export default function App() {
       }
     };
     worker.onerror = (event) => { event.preventDefault(); giveUp(); };
-    writeNumber(REFINING_KEY, 1);
+    setRunning(REFINING_KEY, 1);
     setRefining(0);
     worker.postMessage({ file: photo, mask });
   }
@@ -223,24 +231,28 @@ export default function App() {
       link.href = appIcon;
     }
     if (readNumber(REFINING_KEY) !== null) {
-      writeNumber(REFINING_KEY, null);
+      setRunning(REFINING_KEY, null);
       writeNumber(REFINE_OFF_KEY, 1);
       setError("The page closed while making edges precise, probably out of memory. This step is now off on this device.");
     }
     const crashed = readNumber(RUNNING_KEY) ?? readNumber(LEGACY_RUNNING_KEY);
     if (crashed === MAX_RUNNING) {
-      writeNumber(RUNNING_KEY, null);
+      setRunning(RUNNING_KEY, null);
       writeNumber(MAX_KEY, null);
       setMaxQuality(false);
       setError("The page closed while running Max quality, so it has been turned off.");
     } else if (crashed !== null && crashed >= 0 && crashed <= 2) {
-      writeNumber(RUNNING_KEY, null);
+      setRunning(RUNNING_KEY, null);
       writeNumber(TIER_KEY, Math.min(2, crashed + 1));
       setError("The last run closed the page, probably out of memory. This device will now use a smaller model. Please try again.");
     }
     // A normal reload or close is not a crash.
     const leaving = () => { writeNumber(RUNNING_KEY, null); writeNumber(REFINING_KEY, null); };
     window.addEventListener("pagehide", leaving);
+    const visibility = () => {
+      for (const key of [RUNNING_KEY, REFINING_KEY]) writeNumber(key, document.hidden ? null : running.get(key) ?? null);
+    };
+    document.addEventListener("visibilitychange", visibility);
     // Ask the browser not to evict the downloaded model.
     void navigator.storage?.persist?.().catch(() => {});
     // Stop the browser from opening a file dropped outside the drop area.
@@ -249,6 +261,7 @@ export default function App() {
     window.addEventListener("drop", blockDrop);
     return () => {
       window.removeEventListener("pagehide", leaving);
+      document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("dragover", blockDrop);
       window.removeEventListener("drop", blockDrop);
       workerRef.current?.terminate();
@@ -273,7 +286,7 @@ export default function App() {
         return;
       }
       setCutout({ original, mask });
-      writeNumber(RUNNING_KEY, null);
+      setRunning(RUNNING_KEY, null);
       setTier(message.tier);
       setUsedMax(message.max);
       setDevice(message.device);
@@ -283,7 +296,7 @@ export default function App() {
       startRefining(currentFile, message.mask, job);
     } catch (cause) {
       if (job !== jobRef.current) return;
-      writeNumber(RUNNING_KEY, null);
+      setRunning(RUNNING_KEY, null);
       fail(cause instanceof Error ? cause.message : "Could not show the result.", "Processing stopped");
     }
   }
@@ -342,7 +355,7 @@ export default function App() {
 
   function cancelProcessing() {
     jobRef.current += 1;
-    writeNumber(RUNNING_KEY, null);
+    setRunning(RUNNING_KEY, null);
     restartWorker();
     setBusy(false);
     setProgress(0);
