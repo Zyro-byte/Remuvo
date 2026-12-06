@@ -207,6 +207,9 @@ export default function App() {
       const message = event.data;
       if (message.type === "progress") {
         setRefining(message.progress);
+      } else if (message.type === "skipped") {
+        stopRefining();
+        setMaxNote("Edges were already clean, so the precise step was skipped.");
       } else if (message.type === "done") {
         try {
           const bitmap = await createImageBitmap(message.mask);

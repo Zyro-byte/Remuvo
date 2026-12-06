@@ -11,9 +11,12 @@ env.useWasmCache = true;
 const SIDE = 1024;
 const CORE = 448;
 const MARGIN = 32;
+// Below this share of soft pixels around the outline, the mask is already crisp. A guess, not measured.
+const CRISP_SHARE = 0.04;
 
 type Output =
   | { type: "progress"; progress: number }
+  | { type: "skipped" }
   | { type: "done"; mask: Blob }
   | { type: "error"; message: string };
 
@@ -63,6 +66,19 @@ self.onmessage = async (event: MessageEvent<{ file: File; mask: Blob; strength: 
     for (let i = 0; i < subject.length; i++) // The same rule as the first result, so nothing it shows is dropped here.
       subject[i] = solidAlpha(adjustAlpha(firstPixels[i * 4], event.data.strength)) >= 128 ? 1 : 0;
     const trimap = makeTrimap(subject, width, height, Math.max(4, Math.round(Math.max(width, height) / 100)));
+
+    // Edges that are already crisp gain little, so skip the second model entirely.
+    let soft = 0, band = 0;
+    for (let i = 0; i < trimap.length; i++) {
+      if (trimap[i] !== 128) continue;
+      band++;
+      const value = firstPixels[i * 4];
+      if (value > 25 && value < 230) soft++;
+    }
+    if (band === 0 || soft / band < CRISP_SHARE) {
+      post({ type: "skipped" });
+      return;
+    }
 
     // Only tiles that touch the outline need the model.
     const tiles: [number, number][] = [];

@@ -1,4 +1,4 @@
-import { snapToEdges, solidAlpha } from "./refine";
+import { snapToEdges, solidAlpha, tidyAlpha } from "./refine";
 
 // Edge snapping runs at this size to keep memory use low.
 const SNAP_SIDE = 1536;
@@ -85,6 +85,8 @@ export function drawBase(target: HTMLCanvasElement, original: ImageBitmap, mask:
     // Multiply so pixels that were already transparent stay transparent.
     image.data[i + 3] = Math.round((image.data[i + 3] * table[alpha[i]]) / 255);
   }
+  // Always on: remove loose specks and fill small holes. Brush edits come after.
+  tidyAlpha(image.data, width, height);
   context.putImageData(image, 0, 0);
 }
 

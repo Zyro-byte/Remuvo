@@ -77,6 +77,7 @@ After processing an image, refine the result before exporting:
 - Paste an image from the clipboard.
 - Restore parts of the original image.
 - Undo, redo, and revert brush edits.
+- Automatic tidy-up: loose specks are removed and small holes inside the subject are filled.
 - Preview the cutout on transparent, light, or dark backgrounds.
 
 ### Export

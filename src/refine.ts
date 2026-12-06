@@ -66,3 +66,87 @@ export function snapToEdges(photo: Uint8ClampedArray, mask: Uint8ClampedArray, w
     mask[i * 4] = mask[i * 4 + 1] = mask[i * 4 + 2] = value;
   }
 }
+
+/**
+ * Tidies a finished cutout in place (RGBA, alpha in the 4th channel):
+ * - loose specks far smaller than the main subject are removed,
+ * - small holes completely surrounded by the subject are filled,
+ * - the largest piece is never removed, so a cutout cannot come out empty.
+ * Works on a reduced copy, so large photos stay cheap.
+ */
+export function tidyAlpha(data: Uint8ClampedArray, width: number, height: number) {
+  const k = Math.max(1, Math.ceil(Math.max(width, height) / 800));
+  const sw = Math.ceil(width / k), sh = Math.ceil(height / k);
+  const small = new Uint8Array(sw * sh);
+  for (let y = 0; y < sh; y++) {
+    const sy = Math.min(height - 1, y * k + (k >> 1));
+    for (let x = 0; x < sw; x++) {
+      small[y * sw + x] = data[(sy * width + Math.min(width - 1, x * k + (k >> 1))) * 4 + 3] >= 128 ? 1 : 0;
+    }
+  }
+
+  // Connected pieces of one kind (subject = 1, background = 0), with their sizes.
+  const queue = new Int32Array(sw * sh);
+  function pieces(kind: number) {
+    const label = new Int32Array(sw * sh);
+    const sizes: number[] = [0];
+    const touchesBorder: boolean[] = [false];
+    for (let start = 0; start < label.length; start++) {
+      if (label[start] || small[start] !== kind) continue;
+      const id = sizes.length;
+      let head = 0, tail = 0, border = false;
+      label[start] = id;
+      queue[tail++] = start;
+      while (head < tail) {
+        const i = queue[head++];
+        const x = i % sw, y = (i - x) / sw;
+        if (x === 0 || y === 0 || x === sw - 1 || y === sh - 1) border = true;
+        const next = [x > 0 ? i - 1 : -1, x < sw - 1 ? i + 1 : -1, y > 0 ? i - sw : -1, y < sh - 1 ? i + sw : -1];
+        for (const n of next) {
+          if (n >= 0 && !label[n] && small[n] === kind) { label[n] = id; queue[tail++] = n; }
+        }
+      }
+      sizes.push(tail);
+      touchesBorder.push(border);
+    }
+    return { label, sizes, touchesBorder };
+  }
+
+  const subject = pieces(1);
+  const largest = Math.max(0, ...subject.sizes);
+  if (largest === 0) return;
+  const background = pieces(0);
+
+  // 1 = fill, 2 = clear.
+  const decision = new Uint8Array(sw * sh);
+  let any = false;
+  for (let i = 0; i < decision.length; i++) {
+    if (small[i]) {
+      if (subject.sizes[subject.label[i]] < largest * 0.01) { decision[i] = 2; any = true; }
+    } else {
+      const id = background.label[i];
+      if (!background.touchesBorder[id] && background.sizes[id] < largest * 0.005) { decision[i] = 1; any = true; }
+    }
+  }
+  if (!any) return;
+  // Grow removals by one cell so no faint rim of a speck is left behind.
+  const grown = decision.slice();
+  for (let i = 0; i < decision.length; i++) {
+    if (decision[i] !== 2) continue;
+    const x = i % sw, y = (i - x) / sw;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const u = x + dx, v = y + dy;
+        if (u >= 0 && v >= 0 && u < sw && v < sh && small[v * sw + u] === 1 && grown[v * sw + u] === 0) grown[v * sw + u] = 2;
+      }
+    }
+  }
+  for (let y = 0; y < height; y++) {
+    const row = Math.min(sh - 1, Math.floor(y / k)) * sw;
+    for (let x = 0; x < width; x++) {
+      const d = grown[row + Math.min(sw - 1, Math.floor(x / k))];
+      if (d === 1) data[(y * width + x) * 4 + 3] = 255;
+      else if (d === 2) data[(y * width + x) * 4 + 3] = 0;
+    }
+  }
+}
