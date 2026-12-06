@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { exportPng, releaseSnapCache } from "./cutout";
 import Editor, { DEFAULT_EDITS, type Edits } from "./Editor";
 import type { Tier } from "./remove.worker";
+import { measureMemory, type Memory } from "./bench";
+import { LEVELS, estimateSeconds, levelOfTier, recommended, whyNot, type Level } from "./levels";
 import { ACCEPT, loadImage } from "./loadImage";
 const appIcon = new URL("./assets/remuvo-app-icon.png", import.meta.url).href;
 
@@ -12,11 +14,7 @@ type WorkerMessage =
   | { type: "trying"; tier: Tier }
   | { type: "trying-max" }
   | { type: "max-failed"; network: boolean }
-  | { type: "test-failed"; message: string }
-  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean; remember: boolean; test?: boolean };
-
-// Hidden: open the site with ?model=mobile to try the phone-sized test model.
-const TEST_MODEL = new URLSearchParams(location.search).get("model") === "mobile";
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean; remember: boolean };
 
 // Keep full-resolution canvas work within a safer memory budget on each device.
 function maxPixelsForDevice(): number {
@@ -27,42 +25,28 @@ function maxPixelsForDevice(): number {
   if (memory !== undefined && memory <= 8) return 24_000_000;
   return 40_000_000;
 }
-// "v2" drops fallbacks saved while the full model could not load.
-const TIER_KEY = "remuvo_model_tier_v2";
-const RUNNING_KEY = "remuvo_running_tier";
-const LEGACY_RUNNING_KEY = "remove_running_tier";
-const TIER_NAMES = ["FULL", "MEDIUM", "SMALL"];
-// Set while the second AI runs (1: first model kept, 2: freed). Still there on load means a crash.
-const REFINING_KEY = "remuvo_refining";
-// Set when this device crashed in the second AI, so it is not started again.
-const REFINE_OFF_KEY = "remuvo_refine_off";
-// Set once keeping the first model loaded proved too much for this device.
-const FREE_KEY = "remuvo_free_model";
+// Highest level this device may use; lowered after a crash.
+const CAP_KEY = "remuvo_level_cap";
+// Holds the level while a model runs. Still there on load means the page crashed in it.
+const RUNNING_KEY = "remuvo_running_level";
+// Set while the memory check runs.
+const BENCH_KEY = "remuvo_memory_check";
 // Set while the tap-to-add model loads or runs; still there on load means the page crashed in it.
 const SAM_KEY = "remuvo_selecting";
 const SAM_OFF_KEY = "remuvo_selecting_off";
-// The user's choice of the optional 520 MB model.
-const MAX_KEY = "remuvo_max_quality";
-// Stored under RUNNING_KEY while that model runs, so a crash turns it off.
-const MAX_RUNNING = 3;
 
-// Computers only: the model is far too large for phones.
-function canOfferMax() {
-  const phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+function isPhone() {
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
     || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
-  return !phone && "gpu" in navigator;
 }
 
-// The model needs 16-bit GPU maths, which not every WebGPU computer has.
-async function canRunMax() {
-  if (!canOfferMax()) return false;
+// High and Extra high need 16-bit GPU maths, which not every WebGPU device has.
+async function hasGpu() {
   try {
-    const gpu = (navigator as unknown as { gpu: { requestAdapter(): Promise<{ features: { has(name: string): boolean } } | null> } }).gpu;
-    return Boolean((await gpu.requestAdapter())?.features.has("shader-f16"));
+    const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<{ features: { has(name: string): boolean } } | null> } }).gpu;
+    return Boolean((await gpu?.requestAdapter())?.features.has("shader-f16"));
   } catch { return false; }
 }
-// Precise masks already have finished edges.
-const PRECISE_OPTIONS = { strength: 0, solid: false, sharpen: false };
 
 function readNumber(key: string): number | null {
   try {
@@ -73,11 +57,9 @@ function readNumber(key: string): number | null {
   } catch { return null; }
 }
 function writeNumber(key: string, value: number | null) {
-  const legacy = key === RUNNING_KEY ? LEGACY_RUNNING_KEY : null;
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, String(value));
-    if (legacy) localStorage.removeItem(legacy);
   } catch {}
 }
 // iOS can discard a background tab without any event, which must not count as a
@@ -88,17 +70,6 @@ function setRunning(key: string, value: number | null) {
   else running.set(key, value);
   writeNumber(key, document.hidden ? null : value);
 }
-function startingTier(): Tier {
-  const phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
-    || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
-  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
-  // Phones get the smallest model: the 512px BiRefNet crashed the tab on a real phone.
-  const byDevice = phone || (memory !== undefined && memory <= 4) ? 2 : 0;
-  const saved = readNumber(TIER_KEY);
-  const validSaved = saved !== null && saved >= 0 && saved <= 2 ? saved : 0;
-  return Math.max(byDevice, validSaved) as Tier;
-}
-
 function Icon({ name }: { name: "upload" | "sparkles" | "download" | "refresh" }) {
   const paths: Record<string, ReactNode> = {
     upload: <><path d="M12 16V4" /><path d="m7 9 5-5 5 5" /><path d="M4 20h16" /></>,
@@ -118,16 +89,16 @@ export default function App() {
   const jobRef = useRef(0);
   // Orders file picks, so a rejected file leaves the current run alone.
   const pickRef = useRef(0);
-  const matterRef = useRef<Worker | null>(null);
-  // Second pass: progress while it runs (null when idle) and its finished mask.
-  const [refining, setRefining] = useState<number | null>(null);
-  const [preciseMask, setPreciseMask] = useState<ImageBitmap | null>(null);
-  const [usePrecise, setUsePrecise] = useState(true);
-  const [maxQuality, setMaxQuality] = useState(() => canOfferMax() && readNumber(MAX_KEY) === 1);
-  const [usedMax, setUsedMax] = useState(false);
-  const [usedTest, setUsedTest] = useState(false);
+  // Free memory measured by the memory check, and the highest level this device may use.
+  const [memory, setMemory] = useState<Memory | null>(null);
+  const [cap, setCap] = useState(() => { const value = readNumber(CAP_KEY); return value !== null && value >= 0 && value <= 3 ? value : 3; });
+  const [gpu, setGpu] = useState(false);
+  // The level the user picked, or null to use the recommended one.
+  const [choice, setChoice] = useState<Level | null>(null);
+  const requestedRef = useRef<Level>(0);
+  const benchRef = useRef<Promise<Memory> | null>(null);
+  const [usedLevel, setUsedLevel] = useState<Level>(0);
   const [maxNote, setMaxNote] = useState("");
-  const [maxAvailable, setMaxAvailable] = useState(false);
   const [samOff, setSamOff] = useState(() => readNumber(SAM_OFF_KEY) === 1);
   const pasteRef = useRef<(event: ClipboardEvent) => void>(() => {});
   const [file, setFile] = useState<File | null>(null);
@@ -138,7 +109,6 @@ export default function App() {
   const editsRef = useRef(edits);
   editsRef.current = edits;
   const [saving, setSaving] = useState(false);
-  const [tier, setTier] = useState<Tier>(2);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [status, setStatus] = useState("Ready when you are");
@@ -156,20 +126,16 @@ export default function App() {
         setStatus(message.message);
         setProgress(typeof message.progress === "number" ? Math.max(0, Math.min(100, message.progress)) : 0);
       } else if (message.type === "trying") {
-        setRunning(RUNNING_KEY, message.tier);
+        setRunning(RUNNING_KEY, levelOfTier(message.tier));
       } else if (message.type === "trying-max") {
-        setRunning(RUNNING_KEY, MAX_RUNNING);
-      } else if (message.type === "test-failed") {
-        setRunning(RUNNING_KEY, null);
-        setMaxNote(`Test model failed: ${message.message}. The normal model was used.`);
+        setRunning(RUNNING_KEY, 3);
       } else if (message.type === "max-failed") {
         setRunning(RUNNING_KEY, null);
         if (message.network) {
-          setMaxNote("The Max quality model couldn't be downloaded, so the standard model was used.");
+          setMaxNote("The Extra high model couldn't be downloaded, so High was used.");
         } else {
-          writeNumber(MAX_KEY, null);
-          setMaxQuality(false);
-          setMaxNote("Max quality didn't work on this computer, so it has been turned off and the standard model was used.");
+          lowerCap(2);
+          setMaxNote("Extra high didn't work on this device, so it has been turned off and High was used.");
         }
       } else if (message.type === "error") {
         setRunning(RUNNING_KEY, null);
@@ -177,8 +143,12 @@ export default function App() {
         restartWorker();
         fail(message.message, "Processing stopped");
       } else {
-        // Remember a fallback so this device keeps a single model.
-        if (!message.max && !message.test && message.remember && message.tier > startingTier()) writeNumber(TIER_KEY, message.tier);
+        // A fallback that worked becomes this device's limit.
+        const used = message.max ? 3 : levelOfTier(message.tier);
+        if (message.remember && used < requestedRef.current) {
+          lowerCap(used);
+          setMaxNote(`${LEVELS[requestedRef.current].name} didn't work on this device, so ${LEVELS[used].name} was used and is now the limit.`);
+        }
         void showResult(message, jobRef.current);
       }
     };
@@ -191,54 +161,10 @@ export default function App() {
     };
   }
 
-  function stopRefining() {
-    matterRef.current?.terminate();
-    matterRef.current = null;
-    setRunning(REFINING_KEY, null);
-    setRefining(null);
-  }
-
-  function startRefining(photo: File, mask: Blob, job: number) {
-    if (readNumber(REFINE_OFF_KEY)) return;
-    // Keep the first model for the next photo, unless that was too much here before.
-    const free = readNumber(FREE_KEY) === 1;
-    if (free) restartWorker();
-    const worker = new Worker(new URL("./matting.worker.ts", import.meta.url), { type: "module" });
-    matterRef.current = worker;
-    const giveUp = () => {
-      if (job !== jobRef.current) return;
-      stopRefining();
-      if (!free) {
-        writeNumber(FREE_KEY, 1);
-        restartWorker();
-      }
-      setStatus("Done · precise edges weren't available this time");
-    };
-    worker.onmessage = async (event) => {
-      if (job !== jobRef.current || matterRef.current !== worker) return;
-      const message = event.data;
-      if (message.type === "progress") {
-        setRefining(message.progress);
-      } else if (message.type === "skipped") {
-        stopRefining();
-        setMaxNote("Edges were already clean, so the precise step was skipped.");
-      } else if (message.type === "done") {
-        try {
-          const bitmap = await createImageBitmap(message.mask);
-          if (job !== jobRef.current || matterRef.current !== worker) return bitmap.close();
-          setPreciseMask(bitmap);
-          setUsePrecise(true);
-          stopRefining();
-        } catch { giveUp(); }
-      } else {
-        console.warn("Precise edges failed.", message.message);
-        giveUp();
-      }
-    };
-    worker.onerror = (event) => { event.preventDefault(); giveUp(); };
-    setRunning(REFINING_KEY, free ? 2 : 1);
-    setRefining(0);
-    worker.postMessage({ file: photo, mask, strength: DEFAULT_EDITS.strength });
+  function lowerCap(level: number) {
+    const next = Math.max(0, Math.min(readNumber(CAP_KEY) ?? 3, level));
+    writeNumber(CAP_KEY, next);
+    setCap(next);
   }
 
   function mayDiscard() {
@@ -246,10 +172,8 @@ export default function App() {
   }
 
   function discardCutout() {
-    stopRefining();
     releaseSnapCache();
     setMaxNote("");
-    setPreciseMask((current) => { current?.close(); return null; });
     setCutout((current) => {
       current?.original.close();
       current?.mask.close();
@@ -288,33 +212,25 @@ export default function App() {
       setSamOff(true);
       setError("The page closed while using Tap add, probably out of memory. That tool is now off on this device.");
     }
-    const refineCrash = readNumber(REFINING_KEY);
-    if (refineCrash !== null) {
-      setRunning(REFINING_KEY, null);
-      if (refineCrash === 1) {
-        writeNumber(FREE_KEY, 1);
-        setError("The page closed while making edges precise. From now on the first model is unloaded before that step.");
-      } else {
-        writeNumber(REFINE_OFF_KEY, 1);
-        setError("The page closed while making edges precise, probably out of memory. This step is now off on this device.");
-      }
+    if (readNumber(BENCH_KEY) !== null) {
+      setRunning(BENCH_KEY, null);
+      writeNumber(CAP_KEY, 0);
+      setCap(0);
+      setError("The page closed during the memory check, so this device now only uses the Low model.");
     }
-    const crashed = readNumber(RUNNING_KEY) ?? readNumber(LEGACY_RUNNING_KEY);
-    if (crashed === MAX_RUNNING) {
+    const crashed = readNumber(RUNNING_KEY);
+    if (crashed !== null && crashed >= 0 && crashed <= 3) {
       setRunning(RUNNING_KEY, null);
-      writeNumber(MAX_KEY, null);
-      setMaxQuality(false);
-      setError("The page closed while running Max quality, so it has been turned off.");
-    } else if (crashed !== null && crashed >= 0 && crashed <= 2) {
-      setRunning(RUNNING_KEY, null);
-      writeNumber(TIER_KEY, Math.min(2, crashed + 1));
-      setError("The last run closed the page, probably out of memory. This device will now use a smaller model. Please try again.");
+      const next = Math.max(0, crashed - 1);
+      writeNumber(CAP_KEY, Math.min(next, readNumber(CAP_KEY) ?? 3));
+      setCap((current) => Math.min(current, next));
+      setError(`The last run closed the page, probably out of memory. ${LEVELS[crashed].name} is now off on this device${crashed > 0 ? `; ${LEVELS[next].name} is the limit` : ""}. Please try again.`);
     }
     // A normal reload or close is not a crash.
-    const leaving = () => { writeNumber(RUNNING_KEY, null); writeNumber(REFINING_KEY, null); writeNumber(SAM_KEY, null); };
+    const leaving = () => { for (const key of [RUNNING_KEY, BENCH_KEY, SAM_KEY]) writeNumber(key, null); };
     window.addEventListener("pagehide", leaving);
     const visibility = () => {
-      for (const key of [RUNNING_KEY, REFINING_KEY, SAM_KEY]) writeNumber(key, document.hidden ? null : running.get(key) ?? null);
+      for (const key of [RUNNING_KEY, BENCH_KEY, SAM_KEY]) writeNumber(key, document.hidden ? null : running.get(key) ?? null);
     };
     document.addEventListener("visibilitychange", visibility);
     // Ask the browser not to evict the downloaded model.
@@ -323,7 +239,8 @@ export default function App() {
     const blockDrop = (event: DragEvent) => event.preventDefault();
     const paste = (event: ClipboardEvent) => pasteRef.current(event);
     window.addEventListener("paste", paste);
-    void canRunMax().then(setMaxAvailable);
+    void hasGpu().then(setGpu);
+    void checkMemory();
     window.addEventListener("dragover", blockDrop);
     window.addEventListener("drop", blockDrop);
     return () => {
@@ -334,8 +251,6 @@ export default function App() {
       window.removeEventListener("drop", blockDrop);
       workerRef.current?.terminate();
       workerRef.current = null;
-      matterRef.current?.terminate();
-      matterRef.current = null;
       if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
     };
   }, []);
@@ -355,14 +270,11 @@ export default function App() {
       }
       setCutout({ original, mask });
       setRunning(RUNNING_KEY, null);
-      setTier(message.tier);
-      setUsedMax(message.max);
-      setUsedTest(!!message.test);
+      setUsedLevel(message.max ? 3 : levelOfTier(message.tier));
       setDevice(message.device);
       setStatus(`Done · ${message.width.toLocaleString()} × ${message.height.toLocaleString()}`);
       setProgress(100);
       setBusy(false);
-      startRefining(currentFile, message.mask, job);
     } catch (cause) {
       if (job !== jobRef.current) return;
       setRunning(RUNNING_KEY, null);
@@ -396,6 +308,26 @@ export default function App() {
     setStatus("Image ready · original resolution will be preserved");
   }
 
+  // Takes memory in small steps to see how much is free, with a crash flag around it.
+  async function checkMemory(): Promise<Memory> {
+    // One check at a time: two together would take twice the memory.
+    if (!benchRef.current) {
+      setRunning(BENCH_KEY, 1);
+      benchRef.current = measureMemory().then((result) => {
+        setRunning(BENCH_KEY, null);
+        setMemory(result);
+        benchRef.current = null;
+        return result;
+      });
+    }
+    return benchRef.current;
+  }
+
+  const deviceInfo = { phone: isPhone(), gpu };
+  const freeMB = memory?.megabytes ?? 0;
+  const best = recommended(freeMB, cap, deviceInfo);
+  const chosen: Level = choice ?? best;
+
   async function processImage() {
     if (!file || !workerRef.current || busy || !mayDiscard()) return;
     discardCutout();
@@ -414,8 +346,17 @@ export default function App() {
       if (pixels > maxPixels) {
         throw new Error(`This image is too large for this device. Please use an image under ${Math.round(maxPixels / 1_000_000)} megapixels for reliable browser memory usage.`);
       }
-      workerRef.current.postMessage({ file, tier: startingTier(), precise: !readNumber(REFINE_OFF_KEY), max: maxQuality && maxAvailable, test: TEST_MODEL });
-      setStatus("Starting the AI model…");
+      // Free memory changes, so it is measured again right before the model loads.
+      setStatus("Checking free memory…");
+      const free = await checkMemory();
+      if (job !== jobRef.current) return;
+      const currentCap = readNumber(CAP_KEY) ?? 3;
+      let level = chosen;
+      while (level > 0 && whyNot(level, free.megabytes, currentCap, deviceInfo)) level = (level - 1) as Level;
+      if (level !== chosen) setMaxNote(`There isn't enough free memory for ${LEVELS[chosen].name} right now, so ${LEVELS[level].name} was used.`);
+      requestedRef.current = level;
+      workerRef.current.postMessage({ file, tier: LEVELS[level].tier, max: LEVELS[level].max });
+      setStatus(`Starting the AI model… about ${estimateSeconds(level, free.megabytes)} s`);
     } catch (cause) {
       if (job !== jobRef.current) return;
       fail(cause instanceof Error ? cause.message : "Could not read this image.", "Processing stopped");
@@ -455,8 +396,8 @@ export default function App() {
     try {
       const blob = await exportPng(
         cutout.original,
-        preciseMask && usePrecise ? preciseMask : cutout.mask,
-        preciseMask && usePrecise ? PRECISE_OPTIONS : edits,
+        cutout.mask,
+        edits,
         edits.strokes
       );
       const url = URL.createObjectURL(blob);
@@ -525,7 +466,7 @@ export default function App() {
           ) : (
             <>
               {cutout ? (
-                <Editor original={cutout.original} mask={preciseMask && usePrecise ? preciseMask : cutout.mask} precise={preciseMask !== null && usePrecise} photo={file!} samOff={samOff} samBlocked={refining !== null} onSamRunning={(running) => setRunning(SAM_KEY, running ? 1 : null)} onSamStart={restartWorker} background={previewMode} edits={edits} onChange={setEdits} />
+                <Editor original={cutout.original} mask={cutout.mask} photo={file!} samOff={samOff} onSamRunning={(running) => setRunning(SAM_KEY, running ? 1 : null)} onSamStart={restartWorker} background={previewMode} edits={edits} onChange={setEdits} />
               ) : (
                 <div className="preview-grid single">
                   <div className="preview-panel">
@@ -539,16 +480,37 @@ export default function App() {
 
           <input ref={inputRef} type="file" accept={ACCEPT} hidden onChange={(event) => { chooseFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
 
-          {file && maxAvailable && (
-            <div className="preview-options" aria-label="Model quality">
-              <button
-                type="button"
-                aria-pressed={maxQuality}
-                className={maxQuality ? "selected" : ""}
-                disabled={busy}
-                onClick={() => { writeNumber(MAX_KEY, maxQuality ? null : 1); setMaxQuality(!maxQuality); }}
-              >Max quality · 520 MB download</button>
-              {cutout && maxQuality !== usedMax && <button type="button" onClick={processImage}>Run again</button>}
+          {file && (
+            <div className="model-picker" aria-label="Model quality">
+              <span>Model</span>
+              <div className="preview-options">
+                {LEVELS.map((info, index) => {
+                  const level = index as Level;
+                  const reason = memory ? whyNot(level, freeMB, cap, deviceInfo) : "";
+                  return (
+                    <button
+                      key={info.name}
+                      type="button"
+                      aria-pressed={chosen === level}
+                      className={chosen === level ? "selected" : ""}
+                      disabled={busy || !!reason || !memory}
+                      title={reason || `${info.download} download`}
+                      onClick={() => setChoice(level)}
+                    >{info.name}{level === best ? " · recommended" : ""}</button>
+                  );
+                })}
+              </div>
+              {memory ? (
+                <p className="note">
+                  {LEVELS[chosen].name}: {LEVELS[chosen].download} download the first time, about {estimateSeconds(chosen, freeMB)} s per photo
+                  {freeMB < LEVELS[chosen].needMB * 2 ? " (slower because free memory is low)" : ""}.
+                </p>
+              ) : <p className="note">Checking free memory…</p>}
+              {memory && LEVELS.map((info, i) => {
+                const reason = whyNot(i as Level, freeMB, cap, deviceInfo);
+                return reason ? <p className="note" key={info.name}>{info.name} is off: {reason}.</p> : null;
+              })}
+              {cutout && chosen !== usedLevel && <button type="button" onClick={processImage}>Run again with {LEVELS[chosen].name}</button>}
             </div>
           )}
           {maxNote && <p className="note" role="status">{maxNote}</p>}
@@ -568,21 +530,6 @@ export default function App() {
             )}
           </div>
 
-          {cutout && refining !== null && (
-            <div className="refining">
-              <span>Making it more precise… you can skip this.</span>
-              <div className="progress-track" role="progressbar" aria-label="Making edges precise" aria-valuenow={Math.round(refining)}><span style={{ width: `${refining}%` }} /></div>
-              <button className="button-quiet" type="button" onClick={stopRefining}>Skip</button>
-            </div>
-          )}
-
-          {preciseMask && (
-            <div className="preview-options" aria-label="Edge precision">
-              <button type="button" aria-pressed={usePrecise} className={usePrecise ? "selected" : ""} onClick={() => setUsePrecise(true)}>Precise edges</button>
-              <button type="button" aria-pressed={!usePrecise} className={!usePrecise ? "selected" : ""} onClick={() => setUsePrecise(false)}>First result</button>
-            </div>
-          )}
-
           {cutout && (
             <div className="preview-options" aria-label="Preview background">
               <span>Preview background</span>
@@ -595,7 +542,7 @@ export default function App() {
           <div className="processing-status" role="status" aria-live="polite">
             <span className={busy ? "status-pulse active" : "status-pulse"} />
             <span>{status}</span>
-            {device && !busy && <span className="device-chip">{usedTest ? "TEST" : usedMax ? "MAX" : TIER_NAMES[tier]} · {device === "webgpu" ? "GPU" : "CPU"}</span>}
+            {device && !busy && <span className="device-chip">{LEVELS[usedLevel].name.toUpperCase()} · {device === "webgpu" ? "GPU" : "CPU"}</span>}
           </div>
           {busy && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}
           {error && <div className="error-message" role="alert">{error}</div>}

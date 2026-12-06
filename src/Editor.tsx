@@ -14,19 +14,17 @@ type Props = {
   mask: ImageBitmap;
   background: string;
   /** The mask already has finished edges, so they must not be hardened or snapped. */
-  precise: boolean;
   /** The photo file, for the selection model. */
   photo: File;
-  /** The selection model crashed this device before, or the precise step is still running. */
+  /** The selection model crashed this device before. */
   samOff: boolean;
-  samBlocked: boolean;
   onSamRunning: (running: boolean) => void;
   onSamStart: () => void;
   edits: Edits;
   onChange: (edits: Edits) => void;
 };
 
-export default function Editor({ original, mask, background, precise, photo, samOff, samBlocked, onSamRunning, onSamStart, edits, onChange }: Props) {
+export default function Editor({ original, mask, background, photo, samOff, onSamRunning, onSamStart, edits, onChange }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const baseRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef<{ id: number; stroke: Stroke } | null>(null);
@@ -69,7 +67,7 @@ export default function Editor({ original, mask, background, precise, photo, sam
   useEffect(() => () => { samRef.current?.terminate(); onSamRunning(false); }, []);
 
   function startSam() {
-    if (samRef.current || samBlocked) return;
+    if (samRef.current) return;
     // Free the first model's memory before this one loads.
     onSamStart();
     onSamRunning(true);
@@ -115,8 +113,7 @@ export default function Editor({ original, mask, background, precise, photo, sam
     setHint("");
     hideRing();
     if (next === "add-mask") {
-      if (samBlocked) setHint("Wait for the precise step to finish, or skip it, then try again.");
-      else if (sam === "idle") startSam();
+      if (sam === "idle") startSam();
       else if (sam === "ready") setHint("Tap something the AI missed to add it back.");
     }
   }
@@ -181,9 +178,9 @@ export default function Editor({ original, mask, background, precise, photo, sam
     base.width = width;
     base.height = height;
     baseRef.current = base;
-    drawBase(base, original, mask, precise ? { strength: 0, solid: false, sharpen: false } : edits);
+    drawBase(base, original, mask, edits);
     redraw(edits.strokes);
-  }, [original, mask, precise, edits.strength, edits.solid, edits.sharpen]);
+  }, [original, mask, edits.strength, edits.solid, edits.sharpen]);
 
   useEffect(() => redraw(edits.strokes), [edits.strokes]);
 
