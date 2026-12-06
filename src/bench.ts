@@ -1,5 +1,5 @@
 // Measures how much memory this page can take right now, in a worker so a failure stays contained.
-export type Memory = { megabytes: number; limited: boolean };
+export type Memory = { megabytes: number; limited: boolean; estimated?: boolean };
 
 function isPhone() {
   return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
@@ -14,7 +14,11 @@ export function benchLimitMB() {
   return Math.max(100, Math.round(limit));
 }
 
+/** Phones don't report free memory, and taking some to find out can itself crash the tab. */
+export const PHONE_ESTIMATE_MB = 400;
+
 export function measureMemory(): Promise<Memory> {
+  if (isPhone()) return Promise.resolve({ megabytes: PHONE_ESTIMATE_MB, limited: true, estimated: true });
   return new Promise((resolve) => {
     const limitMB = benchLimitMB();
     let worker: Worker | null = null;

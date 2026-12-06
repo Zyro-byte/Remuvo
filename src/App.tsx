@@ -322,6 +322,8 @@ export default function App() {
       setStatus(`Done · ${message.width.toLocaleString()} × ${message.height.toLocaleString()}`);
       setProgress(100);
       setBusy(false);
+      // A phone gets all the model's memory back; the saved model loads again next time.
+      if (isPhone()) restartWorker();
     } catch (cause) {
       if (job !== jobRef.current) return;
       setRunning(RUNNING_KEY, null);
@@ -404,7 +406,7 @@ export default function App() {
       requestedRef.current = level;
       // With little memory, the model is unloaded after each photo so the page keeps what it needs.
       workerRef.current.postMessage({ file, tier: LEVELS[level].tier, max: LEVELS[level].max, release: free.megabytes < LEVELS[level].needMB * 1.5 });
-      setStatus(`Starting the AI model… about ${estimateSeconds(level, free.megabytes)} s`);
+      setStatus(`Starting the AI model… about ${estimateSeconds(level, free.megabytes)} s${isPhone() ? ". Keep this tab open and in front." : ""}`);
     } catch (cause) {
       if (job !== jobRef.current) return;
       fail(cause instanceof Error ? cause.message : "Could not read this image.", "Processing stopped");
@@ -528,7 +530,7 @@ export default function App() {
 
           <input ref={inputRef} type="file" accept={ACCEPT} hidden onChange={(event) => { chooseFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
 
-          {file && (
+          {file && !cutout && (
             <div className="model-picker" aria-label="Model quality">
               <span>Model</span>
               <div className="preview-options">
@@ -553,12 +555,12 @@ export default function App() {
                   {freeMB < LEVELS[chosen].needMB * 2 ? " (slower because free memory is low)" : ""}.
                 </p>
               ) : <p className="note">Checking free memory…</p>}
+              {memory?.estimated && <p className="note">Phones don't report free memory, so about {freeMB} MB is an estimate.</p>}
               {memory && warning(chosen, freeMB, deviceInfo) && <p className="note warning" role="status">{warning(chosen, freeMB, deviceInfo)}</p>}
               {LEVELS.map((info, i) => {
                 const reason = whyNot(i as Level, cap, deviceInfo);
                 return reason ? <p className="note" key={info.name}>{info.name} is off: {reason}.</p> : null;
               })}
-              {cutout && chosen !== usedLevel && <button type="button" onClick={processImage}>Run again with {LEVELS[chosen].name}</button>}
             </div>
           )}
           {maxNote && <p className="note" role="status">{maxNote}</p>}
@@ -567,6 +569,7 @@ export default function App() {
             {file && (busy
               ? <button className="button-quiet" type="button" onClick={cancelProcessing}>Cancel</button>
               : <button className="button-quiet" type="button" onClick={clearImage}><Icon name="refresh" /> Change image</button>)}
+            {cutout && !busy && <button className="button-quiet" type="button" onClick={() => { if (mayDiscard()) { discardCutout(); setStatus("Pick a model and run it again"); } }}>Run again with another model</button>}
             {!file ? (
               <button className="button-primary" type="button" onClick={() => inputRef.current?.click()}><Icon name="upload" /> Choose an image</button>
             ) : cutout ? (

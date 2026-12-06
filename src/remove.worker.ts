@@ -3,6 +3,8 @@ import { AutoModel, AutoProcessor, RawImage, env, pipeline } from "@huggingface/
 env.allowLocalModels = false;
 env.useBrowserCache = true;
 env.useWasmCache = true;
+// One thread keeps the memory of the CPU engine low.
+try { (env as any).backends.onnx.wasm.numThreads = 1; } catch {}
 
 // Tiers, best first. A device moves down only when the one above fails on it.
 // 0: BiRefNet Lite 1024 (GPU only)  1: BiRefNet Lite 512  2: ormbg (smallest)
@@ -75,7 +77,7 @@ async function load(tier: Tier): Promise<Runtime> {
   if (tier === 0 && !gpu) throw new Error("This model needs a GPU.");
   const device: Device = gpu ? "webgpu" : "wasm";
   // Trade a little speed for a lower memory peak on the CPU.
-  const session_options = device === "wasm" ? { enableCpuMemArena: false, enableMemPattern: false } : undefined;
+  const session_options = device === "wasm" ? { enableCpuMemArena: false, enableMemPattern: false, graphOptimizationLevel: "basic" } : undefined;
   self.postMessage({ type: "trying", tier } satisfies WorkerOutput);
 
   if (tier === 2) {
