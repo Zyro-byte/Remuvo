@@ -3,7 +3,7 @@ import { exportPng, releaseSnapCache } from "./cutout";
 import Editor, { DEFAULT_EDITS, type Edits } from "./Editor";
 import type { Tier } from "./remove.worker";
 import { measureMemory, type Memory } from "./bench";
-import { LEVELS, estimateSeconds, levelOfTier, recommended, whyNot, type Level } from "./levels";
+import { LEVELS, estimateSeconds, levelOfTier, recommended, savedModels, warning, whyNot, type Level } from "./levels";
 import { ACCEPT, loadImage } from "./loadImage";
 const appIcon = new URL("./assets/remuvo-app-icon.png", import.meta.url).href;
 
@@ -25,8 +25,10 @@ function maxPixelsForDevice(): number {
   if (memory !== undefined && memory <= 8) return 24_000_000;
   return 40_000_000;
 }
-// Highest level this device may use; lowered after a crash.
+// Only Extra high can be turned off (after a crash). Other levels are never locked.
 const CAP_KEY = "remuvo_level_cap";
+// A level that closed the page: it is no longer recommended, but can still be picked.
+const AVOID_KEY = "remuvo_avoid_level";
 // Holds the level while a model runs. Still there on load means the page crashed in it.
 const RUNNING_KEY = "remuvo_running_level";
 // Set while the memory check runs.
@@ -70,6 +72,18 @@ function setRunning(key: string, value: number | null) {
   else running.set(key, value);
   writeNumber(key, document.hidden ? null : value);
 }
+function currentScheme(): "light" | "dark" {
+  try {
+    if (typeof matchMedia === "function") {
+      const dark = matchMedia("(prefers-color-scheme: dark)");
+      const light = matchMedia("(prefers-color-scheme: light)");
+      if (dark.matches) return "dark";
+      if (light.matches) return "light";
+    }
+  } catch {}
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}
+
 function Icon({ name }: { name: "upload" | "sparkles" | "download" | "refresh" }) {
   const paths: Record<string, ReactNode> = {
     upload: <><path d="M12 16V4" /><path d="m7 9 5-5 5 5" /><path d="M4 20h16" /></>,
@@ -91,7 +105,10 @@ export default function App() {
   const pickRef = useRef(0);
   // Free memory measured by the memory check, and the highest level this device may use.
   const [memory, setMemory] = useState<Memory | null>(null);
-  const [cap, setCap] = useState(() => { const value = readNumber(CAP_KEY); return value !== null && value >= 0 && value <= 3 ? value : 3; });
+  const [cap, setCap] = useState(() => readNumber(CAP_KEY) === 2 ? 2 : 3);
+  const [avoid, setAvoid] = useState<number | null>(() => readNumber(AVOID_KEY));
+  const [timedStart, setTimedStart] = useState<number | null>(null);
+  const [saved, setSaved] = useState<boolean[]>([false, false, false, false]);
   const [gpu, setGpu] = useState(false);
   // The level the user picked, or null to use the recommended one.
   const [choice, setChoice] = useState<Level | null>(null);
@@ -115,7 +132,9 @@ export default function App() {
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
   const [device, setDevice] = useState<Device | null>(null);
-  const [previewMode, setPreviewMode] = useState<"checker" | "light" | "dark">("checker");
+  const [previewMode, setPreviewMode] = useState<"auto" | "checker" | "light" | "dark">("auto");
+  // The system colour scheme; if the browser can't tell, the mode the site is showing.
+  const [scheme, setScheme] = useState<"light" | "dark">(() => currentScheme());
 
   function startWorker() {
     const worker = new Worker(new URL("./remove.worker.ts", import.meta.url), { type: "module" });
@@ -124,7 +143,13 @@ export default function App() {
       const message = event.data;
       if (message.type === "status") {
         setStatus(message.message);
-        setProgress(typeof message.progress === "number" ? Math.max(0, Math.min(100, message.progress)) : 0);
+        if (typeof message.progress === "number") {
+          setTimedStart(null);
+          setProgress(Math.max(0, Math.min(100, message.progress)));
+        } else {
+          // Nothing reports progress while the model works, so the bar follows the estimated time.
+          setTimedStart((start) => start ?? Date.now());
+        }
       } else if (message.type === "trying") {
         setRunning(RUNNING_KEY, levelOfTier(message.tier));
       } else if (message.type === "trying-max") {
@@ -134,7 +159,7 @@ export default function App() {
         if (message.network) {
           setMaxNote("The Extra high model couldn't be downloaded, so High was used.");
         } else {
-          lowerCap(2);
+          lockExtra();
           setMaxNote("Extra high didn't work on this device, so it has been turned off and High was used.");
         }
       } else if (message.type === "error") {
@@ -143,12 +168,13 @@ export default function App() {
         restartWorker();
         fail(message.message, "Processing stopped");
       } else {
-        // A fallback that worked becomes this device's limit.
         const used = message.max ? 3 : levelOfTier(message.tier);
         if (message.remember && used < requestedRef.current) {
-          lowerCap(used);
-          setMaxNote(`${LEVELS[requestedRef.current].name} didn't work on this device, so ${LEVELS[used].name} was used and is now the limit.`);
-        }
+          // Not a lock: it is just no longer recommended.
+          setAvoidLevel(requestedRef.current);
+          setMaxNote(`${LEVELS[requestedRef.current].name} didn't work this time, so ${LEVELS[used].name} was used. You can still pick ${LEVELS[requestedRef.current].name} again.`);
+        } else if (avoid !== null && used >= avoid) setAvoidLevel(null);
+        void savedModels().then(setSaved);
         void showResult(message, jobRef.current);
       }
     };
@@ -161,10 +187,21 @@ export default function App() {
     };
   }
 
-  function lowerCap(level: number) {
-    const next = Math.max(0, Math.min(readNumber(CAP_KEY) ?? 3, level));
-    writeNumber(CAP_KEY, next);
-    setCap(next);
+  useEffect(() => {
+    if (!busy) { setTimedStart(null); return; }
+    if (timedStart === null) return;
+    const seconds = estimateSeconds(requestedRef.current, memory?.megabytes ?? 500);
+    const id = setInterval(() => setProgress(95 * (1 - Math.exp(-(Date.now() - timedStart) / 1000 / (seconds * 0.6)))), 250);
+    return () => clearInterval(id);
+  }, [timedStart, busy]);
+
+  function lockExtra() {
+    writeNumber(CAP_KEY, 2);
+    setCap(2);
+  }
+  function setAvoidLevel(level: number | null) {
+    writeNumber(AVOID_KEY, level);
+    setAvoid(level);
   }
 
   function mayDiscard() {
@@ -214,17 +251,19 @@ export default function App() {
     }
     if (readNumber(BENCH_KEY) !== null) {
       setRunning(BENCH_KEY, null);
-      writeNumber(CAP_KEY, 0);
-      setCap(0);
-      setError("The page closed during the memory check, so this device now only uses the Low model.");
+      setAvoidLevel(1);
+      setError("The page closed during the memory check. Nothing is turned off; Low is recommended for now, and you can still pick any model.");
     }
     const crashed = readNumber(RUNNING_KEY);
     if (crashed !== null && crashed >= 0 && crashed <= 3) {
       setRunning(RUNNING_KEY, null);
-      const next = Math.max(0, crashed - 1);
-      writeNumber(CAP_KEY, Math.min(next, readNumber(CAP_KEY) ?? 3));
-      setCap((current) => Math.min(current, next));
-      setError(`The last run closed the page, probably out of memory. ${LEVELS[crashed].name} is now off on this device${crashed > 0 ? `; ${LEVELS[next].name} is the limit` : ""}. Please try again.`);
+      if (crashed === 3) {
+        lockExtra();
+        setError("The page closed while running Extra high, so that level is turned off.");
+      } else {
+        setAvoidLevel(crashed);
+        setError(`The last run closed the page, probably out of memory. Nothing is locked; ${LEVELS[crashed].name} just isn't recommended now. Try a smaller model if it happens again.`);
+      }
     }
     // A normal reload or close is not a crash.
     const leaving = () => { for (const key of [RUNNING_KEY, BENCH_KEY, SAM_KEY]) writeNumber(key, null); };
@@ -239,11 +278,19 @@ export default function App() {
     const blockDrop = (event: DragEvent) => event.preventDefault();
     const paste = (event: ClipboardEvent) => pasteRef.current(event);
     window.addEventListener("paste", paste);
+    const colours = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
+    const rescheme = () => setScheme(currentScheme());
+    colours?.addEventListener?.("change", rescheme);
+    const themeWatch = new MutationObserver(rescheme);
+    themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     void hasGpu().then(setGpu);
+    void savedModels().then(setSaved);
     void checkMemory();
     window.addEventListener("dragover", blockDrop);
     window.addEventListener("drop", blockDrop);
     return () => {
+      colours?.removeEventListener?.("change", rescheme);
+      themeWatch.disconnect();
       window.removeEventListener("pagehide", leaving);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("dragover", blockDrop);
@@ -325,7 +372,7 @@ export default function App() {
 
   const deviceInfo = { phone: isPhone(), gpu };
   const freeMB = memory?.megabytes ?? 0;
-  const best = recommended(freeMB, cap, deviceInfo);
+  const best = recommended(freeMB, avoid, deviceInfo);
   const chosen: Level = choice ?? best;
 
   async function processImage() {
@@ -350,12 +397,13 @@ export default function App() {
       setStatus("Checking free memory…");
       const free = await checkMemory();
       if (job !== jobRef.current) return;
-      const currentCap = readNumber(CAP_KEY) ?? 3;
+      // Only Extra high can be refused; the others always run, at the user's own risk.
       let level = chosen;
-      while (level > 0 && whyNot(level, free.megabytes, currentCap, deviceInfo)) level = (level - 1) as Level;
-      if (level !== chosen) setMaxNote(`There isn't enough free memory for ${LEVELS[chosen].name} right now, so ${LEVELS[level].name} was used.`);
+      if (level === 3 && whyNot(3, readNumber(CAP_KEY) === 2 ? 2 : 3, deviceInfo)) level = 2;
+      if (level !== chosen) setMaxNote("Extra high isn't available right now, so High was used.");
       requestedRef.current = level;
-      workerRef.current.postMessage({ file, tier: LEVELS[level].tier, max: LEVELS[level].max });
+      // With little memory, the model is unloaded after each photo so the page keeps what it needs.
+      workerRef.current.postMessage({ file, tier: LEVELS[level].tier, max: LEVELS[level].max, release: free.megabytes < LEVELS[level].needMB * 1.5 });
       setStatus(`Starting the AI model… about ${estimateSeconds(level, free.megabytes)} s`);
     } catch (cause) {
       if (job !== jobRef.current) return;
@@ -466,7 +514,7 @@ export default function App() {
           ) : (
             <>
               {cutout ? (
-                <Editor original={cutout.original} mask={cutout.mask} photo={file!} samOff={samOff} onSamRunning={(running) => setRunning(SAM_KEY, running ? 1 : null)} onSamStart={restartWorker} background={previewMode} edits={edits} onChange={setEdits} />
+                <Editor original={cutout.original} mask={cutout.mask} photo={file!} samOff={samOff} onSamRunning={(running) => setRunning(SAM_KEY, running ? 1 : null)} onSamStart={restartWorker} background={previewMode === "auto" ? scheme : previewMode} edits={edits} onChange={setEdits} />
               ) : (
                 <div className="preview-grid single">
                   <div className="preview-panel">
@@ -486,28 +534,28 @@ export default function App() {
               <div className="preview-options">
                 {LEVELS.map((info, index) => {
                   const level = index as Level;
-                  const reason = memory ? whyNot(level, freeMB, cap, deviceInfo) : "";
+                  const reason = whyNot(level, cap, deviceInfo);
                   return (
                     <button
                       key={info.name}
                       type="button"
                       aria-pressed={chosen === level}
                       className={chosen === level ? "selected" : ""}
-                      disabled={busy || !!reason || !memory}
-                      title={reason || `${info.download} download`}
+                      disabled={busy || !!reason}
                       onClick={() => setChoice(level)}
-                    >{info.name}{level === best ? " · recommended" : ""}</button>
+                    >{info.name}{saved[index] ? " ✓" : ""}{level === best && memory ? " · recommended" : ""}</button>
                   );
                 })}
               </div>
               {memory ? (
                 <p className="note">
-                  {LEVELS[chosen].name}: {LEVELS[chosen].download} download the first time, about {estimateSeconds(chosen, freeMB)} s per photo
+                  {LEVELS[chosen].name}: {saved[chosen] ? "saved on this device" : `${LEVELS[chosen].download} download the first time`}, about {estimateSeconds(chosen, freeMB)} s per photo
                   {freeMB < LEVELS[chosen].needMB * 2 ? " (slower because free memory is low)" : ""}.
                 </p>
               ) : <p className="note">Checking free memory…</p>}
-              {memory && LEVELS.map((info, i) => {
-                const reason = whyNot(i as Level, freeMB, cap, deviceInfo);
+              {memory && warning(chosen, freeMB, deviceInfo) && <p className="note warning" role="status">{warning(chosen, freeMB, deviceInfo)}</p>}
+              {LEVELS.map((info, i) => {
+                const reason = whyNot(i as Level, cap, deviceInfo);
                 return reason ? <p className="note" key={info.name}>{info.name} is off: {reason}.</p> : null;
               })}
               {cutout && chosen !== usedLevel && <button type="button" onClick={processImage}>Run again with {LEVELS[chosen].name}</button>}
@@ -533,6 +581,7 @@ export default function App() {
           {cutout && (
             <div className="preview-options" aria-label="Preview background">
               <span>Preview background</span>
+              <button type="button" className={previewMode === "auto" ? "selected" : ""} onClick={() => setPreviewMode("auto")}>Auto</button>
               <button type="button" className={previewMode === "checker" ? "selected" : ""} onClick={() => setPreviewMode("checker")}>Transparent</button>
               <button type="button" className={previewMode === "light" ? "selected" : ""} onClick={() => setPreviewMode("light")}>Light</button>
               <button type="button" className={previewMode === "dark" ? "selected" : ""} onClick={() => setPreviewMode("dark")}>Dark</button>

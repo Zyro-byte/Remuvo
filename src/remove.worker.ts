@@ -19,7 +19,7 @@ const MAX_MODEL = "wonfy/BiRefNet-ONNX-webgpu";
 
 type Device = "webgpu" | "wasm";
 type Runtime = { tier: Tier; device: Device; model: any; processor: any };
-type WorkerInput = { file: File; tier: Tier; max: boolean };
+type WorkerInput = { file: File; tier: Tier; max: boolean; release?: boolean };
 type WorkerOutput =
   | { type: "status"; message: string; progress?: number }
   | { type: "trying"; tier: Tier }
@@ -159,7 +159,15 @@ const FILE_ERROR = /could not locate file|unauthorized|forbidden/i;
 let maxRuntime: Runtime | null = null;
 
 self.onmessage = async (event: MessageEvent<WorkerInput>) => {
-  const { file, max } = event.data;
+  const { file, max, release } = event.data;
+  // After the result is sent, an unloaded model gives its memory back to the page.
+  const unload = async () => {
+    if (!release) return;
+    await runtime?.model.dispose?.().catch(() => {});
+    runtime = null;
+    await maxRuntime?.model.dispose?.().catch(() => {});
+    maxRuntime = null;
+  };
   try {
     report("Preparing your image…");
     const { image, width, height } = await readImage(file);
@@ -175,6 +183,7 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
         report("Removing the background…");
         const mask = await predictMask(maxRuntime, image);
         self.postMessage({ type: "done", mask, width, height, device: "webgpu", tier: 0, max: true, remember: false } satisfies WorkerOutput);
+        await unload();
         return;
       } catch (error) {
         console.warn("The max quality model failed; using the standard one.", error);
@@ -206,6 +215,7 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
         report("Removing the background…");
         const mask = await predictMask(runtime, image);
         self.postMessage({ type: "done", mask, width, height, device: runtime.device, tier, max: false, remember } satisfies WorkerOutput);
+        await unload();
         return;
       } catch (error) {
         // A bad connection says nothing about the device, so do not downgrade it for good.

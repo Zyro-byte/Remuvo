@@ -108,3 +108,5 @@ h1, h2, p { margin: 0; }
 
 .model-picker { display: grid; gap: 6px; }
 .model-picker > span { font-size: 0.8rem; opacity: 0.7; }
+.note.warning { color: #b45309; }
+:root[data-theme="dark"] .note.warning { color: #fbbf24; }
