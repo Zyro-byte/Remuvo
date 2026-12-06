@@ -13,7 +13,8 @@ const MODELS = [
   { id: "wonfy/BiRefNet_lite-ONNX-webgpu", revision: "main" },
   // Third-party MIT export, pinned so it cannot change under us.
   { id: "studioludens/birefnet-lite-512", revision: "4a3c40c36c94093cc1e724d9ea428b8fa4b57dc7" },
-  { id: "onnx-community/ormbg-ONNX", revision: "main" }
+  // Pinned so a later upload to the model page cannot change what people get.
+  { id: "onnx-community/ormbg-ONNX", revision: "034e2d884afbab897e10e78fc5bb566b29533fd6" }
 ] as const;
 const MAX_INPUT_SIDE = 1536;
 // Optional full BiRefNet for computers with a capable GPU (MIT, about 520 MB).

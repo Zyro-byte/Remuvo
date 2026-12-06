@@ -9,7 +9,8 @@ function isPhone() {
 /** The most the check will take: enough to tell the models apart, not enough to hurt. */
 export function benchLimitMB() {
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
-  let limit = isPhone() ? 600 : 2000;
+  // Safari and Firefox don't report device memory, so they get a smaller check.
+  let limit = isPhone() ? 600 : memory === undefined ? 1200 : 2000;
   if (memory !== undefined) limit = Math.min(limit, memory * 1024 * 0.4);
   return Math.max(100, Math.round(limit));
 }

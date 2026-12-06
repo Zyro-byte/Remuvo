@@ -6,6 +6,7 @@ env.useWasmCache = true;
 
 // Small Segment Anything model (Apache-2.0): given a tap, it outlines the object under it.
 const MODEL = "Xenova/slimsam-77-uniform";
+const REVISION = "5850ab45f587c112167512ffef949107115e26a0";
 // The photo is reduced to this size first, which also keeps memory low.
 const SIDE = 1024;
 
@@ -31,12 +32,13 @@ self.onmessage = async (event: MessageEvent<Input>) => {
       };
       [model, processor] = await Promise.all([
         (SamModel as any).from_pretrained(MODEL, {
+          revision: REVISION,
           device: "wasm",
           dtype: "q8",
           session_options: { enableCpuMemArena: false, enableMemPattern: false },
           progress_callback
         }),
-        AutoProcessor.from_pretrained(MODEL, { progress_callback } as any)
+        AutoProcessor.from_pretrained(MODEL, { revision: REVISION, progress_callback } as any)
       ]);
       const bitmap = await createImageBitmap(message.photo);
       const scale = Math.min(1, SIDE / Math.max(bitmap.width, bitmap.height));

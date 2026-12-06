@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { exportPng, releaseSnapCache } from "./cutout";
+import { exportImage, exportKind, releaseSnapCache, type ExportKind } from "./cutout";
 import Editor, { DEFAULT_EDITS, type Edits } from "./Editor";
 import type { Tier } from "./remove.worker";
 import { measureMemory, type Memory } from "./bench";
@@ -72,6 +72,15 @@ function setRunning(key: string, value: number | null) {
   else running.set(key, value);
   writeNumber(key, document.hidden ? null : value);
 }
+// The saved file matches the uploaded one where it can. Anything else saves as PNG.
+function formatOf(file: File): "png" | "jpeg" | "webp" {
+  if (file.type === "image/jpeg" || /\.(jpe?g|jfif)$/i.test(file.name)) return "jpeg";
+  if (file.type === "image/webp" || /\.webp$/i.test(file.name)) return "webp";
+  return "png";
+}
+
+const SWATCHES = ["#ffffff", "#000000", "#f3f4f6", "#ef4444", "#f97316", "#facc15", "#22c55e", "#06b6d4", "#3b82f6", "#8b5cf6", "#ec4899"];
+
 function currentScheme(): "light" | "dark" {
   try {
     if (typeof matchMedia === "function") {
@@ -107,6 +116,10 @@ export default function App() {
   const [memory, setMemory] = useState<Memory | null>(null);
   const [cap, setCap] = useState(() => readNumber(CAP_KEY) === 2 ? 2 : 3);
   const [avoid, setAvoid] = useState<number | null>(() => readNumber(AVOID_KEY));
+  // Plain-colour background (null: transparent) and the format of the uploaded photo.
+  const [bgColor, setBgColor] = useState<string | null>(null);
+  const [bgOpen, setBgOpen] = useState(false);
+  const [uploadFormat, setUploadFormat] = useState<"png" | "jpeg" | "webp">("png");
   const [timedStart, setTimedStart] = useState<number | null>(null);
   const [saved, setSaved] = useState<boolean[]>([false, false, false, false]);
   const [gpu, setGpu] = useState(false);
@@ -114,6 +127,9 @@ export default function App() {
   const [choice, setChoice] = useState<Level | null>(null);
   const requestedRef = useRef<Level>(0);
   const benchRef = useRef<Promise<Memory> | null>(null);
+  const benchAt = useRef(0);
+  // True while the worker has not been given a photo yet, so there is nothing to release.
+  const freshRef = useRef(true);
   const [usedLevel, setUsedLevel] = useState<Level>(0);
   const [maxNote, setMaxNote] = useState("");
   const [samOff, setSamOff] = useState(() => readNumber(SAM_OFF_KEY) === 1);
@@ -137,6 +153,7 @@ export default function App() {
   const [scheme, setScheme] = useState<"light" | "dark">(() => currentScheme());
 
   function startWorker() {
+    freshRef.current = true;
     const worker = new Worker(new URL("./remove.worker.ts", import.meta.url), { type: "module" });
     workerRef.current = worker;
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
@@ -144,9 +161,10 @@ export default function App() {
       if (message.type === "status") {
         setStatus(message.message);
         if (typeof message.progress === "number") {
+          // The download fills the first part of the bar.
           setTimedStart(null);
-          setProgress(Math.max(0, Math.min(100, message.progress)));
-        } else {
+          setProgress(Math.max(0, Math.min(100, message.progress)) * 0.6);
+        } else if (/^Removing/.test(message.message)) {
           // Nothing reports progress while the model works, so the bar follows the estimated time.
           setTimedStart((start) => start ?? Date.now());
         }
@@ -173,7 +191,10 @@ export default function App() {
           // Not a lock: it is just no longer recommended.
           setAvoidLevel(requestedRef.current);
           setMaxNote(`${LEVELS[requestedRef.current].name} didn't work this time, so ${LEVELS[used].name} was used. You can still pick ${LEVELS[requestedRef.current].name} again.`);
-        } else if (avoid !== null && used >= avoid) setAvoidLevel(null);
+        } else {
+          const avoided = readNumber(AVOID_KEY);
+          if (avoided !== null && used >= avoided) setAvoidLevel(null);
+        }
         void savedModels().then(setSaved);
         void showResult(message, jobRef.current);
       }
@@ -191,7 +212,7 @@ export default function App() {
     if (!busy) { setTimedStart(null); return; }
     if (timedStart === null) return;
     const seconds = estimateSeconds(requestedRef.current, memory?.megabytes ?? 500);
-    const id = setInterval(() => setProgress(95 * (1 - Math.exp(-(Date.now() - timedStart) / 1000 / (seconds * 0.6)))), 250);
+    const id = setInterval(() => setProgress(60 + 35 * (1 - Math.exp(-(Date.now() - timedStart) / 1000 / (seconds * 0.6)))), 250);
     return () => clearInterval(id);
   }, [timedStart, busy]);
 
@@ -222,6 +243,10 @@ export default function App() {
   function restartWorker() {
     workerRef.current?.terminate();
     startWorker();
+  }
+  // Frees a used worker, but never starts a second one on top of a fresh one.
+  function releaseWorker() {
+    if (!freshRef.current) restartWorker();
   }
 
   function fail(message: string, nextStatus: string) {
@@ -323,7 +348,7 @@ export default function App() {
       setProgress(100);
       setBusy(false);
       // A phone gets all the model's memory back; the saved model loads again next time.
-      if (isPhone()) restartWorker();
+      if (isPhone()) releaseWorker();
     } catch (cause) {
       if (job !== jobRef.current) return;
       setRunning(RUNNING_KEY, null);
@@ -352,6 +377,7 @@ export default function App() {
     const nextUrl = URL.createObjectURL(nextFile);
     sourceUrlRef.current = nextUrl;
     fileRef.current = nextFile;
+    setUploadFormat(formatOf(picked));
     setFile(nextFile);
     setSourceUrl(nextUrl);
     setStatus("Image ready · original resolution will be preserved");
@@ -360,11 +386,14 @@ export default function App() {
   // Takes memory in small steps to see how much is free, with a crash flag around it.
   async function checkMemory(): Promise<Memory> {
     // One check at a time: two together would take twice the memory.
+    // A recent measurement is reused: the check itself takes memory and time.
+    if (!benchRef.current && memory && Date.now() - benchAt.current < 30_000) return memory;
     if (!benchRef.current) {
       setRunning(BENCH_KEY, 1);
       benchRef.current = measureMemory().then((result) => {
         setRunning(BENCH_KEY, null);
         setMemory(result);
+        benchAt.current = Date.now();
         benchRef.current = null;
         return result;
       });
@@ -405,6 +434,7 @@ export default function App() {
       if (level !== chosen) setMaxNote("Extra high isn't available right now, so High was used.");
       requestedRef.current = level;
       // With little memory, the model is unloaded after each photo so the page keeps what it needs.
+      freshRef.current = false;
       workerRef.current.postMessage({ file, tier: LEVELS[level].tier, max: LEVELS[level].max, release: free.megabytes < LEVELS[level].needMB * 1.5 });
       setStatus(`Starting the AI model… about ${estimateSeconds(level, free.megabytes)} s${isPhone() ? ". Keep this tab open and in front." : ""}`);
     } catch (cause) {
@@ -439,30 +469,73 @@ export default function App() {
     setStatus("Ready when you are");
   }
 
+  // Builds the file to save, in the uploaded format when possible.
+  async function buildExport(forcePng = false): Promise<{ blob: Blob; kind: ExportKind }> {
+    if (!cutout) throw new Error("Nothing to save yet.");
+    const wanted = forcePng ? exportKind("png", bgColor) : exportKind(uploadFormat, bgColor);
+    try {
+      return { blob: await exportImage(cutout.original, cutout.mask, edits, edits.strokes, wanted, bgColor), kind: wanted };
+    } catch (cause) {
+      // This browser can't write that format: PNG always works.
+      if (wanted.mime === "image/png") throw cause;
+      const kind = exportKind("png", bgColor);
+      return { blob: await exportImage(cutout.original, cutout.mask, edits, edits.strokes, kind, bgColor), kind };
+    }
+  }
+
+  const saveKind = exportKind(uploadFormat, bgColor);
+  const canShareFiles = typeof navigator.canShare === "function" && typeof navigator.share === "function";
+  const canCopy = typeof ClipboardItem !== "undefined" && !!navigator.clipboard?.write;
+
   async function download() {
     if (!cutout || !file || saving) return;
     setSaving(true);
     setError("");
     try {
-      const blob = await exportPng(
-        cutout.original,
-        cutout.mask,
-        edits,
-        edits.strokes
-      );
+      const { blob, kind } = await buildExport();
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `${file.name.replace(/\.[^.]+$/, "")}-transparent.png`;
+      anchor.download = `${file.name.replace(/\.[^.]+$/, "")}-${bgColor ? "background" : "transparent"}.${kind.ext}`;
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
       // Safari may still be reading the file right after the click.
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "PNG export failed.");
+      setError(cause instanceof Error ? cause.message : "Export failed.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function share() {
+    if (!cutout || !file || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      const { blob, kind } = await buildExport();
+      const shared = new File([blob], `${file.name.replace(/\.[^.]+$/, "")}-${bgColor ? "background" : "transparent"}.${kind.ext}`, { type: kind.mime });
+      if (!navigator.canShare({ files: [shared] })) throw new Error("This browser can't share this file. Use Download instead.");
+      await navigator.share({ files: [shared] });
+    } catch (cause) {
+      // Closing the share sheet is not an error.
+      if (!(cause instanceof DOMException && cause.name === "AbortError")) setError(cause instanceof Error ? cause.message : "Sharing failed.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function copy() {
+    if (!cutout || saving) return;
+    setError("");
+    setMaxNote("");
+    try {
+      // The clipboard takes PNG. The promise is handed over right away so Safari still counts it as a tap.
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": buildExport(true).then(({ blob }) => blob) })]);
+      setMaxNote("Copied. You can paste it into another app.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Copying failed. Use Download instead.");
     }
   }
 
@@ -516,7 +589,7 @@ export default function App() {
           ) : (
             <>
               {cutout ? (
-                <Editor original={cutout.original} mask={cutout.mask} photo={file!} samOff={samOff} onSamRunning={(running) => setRunning(SAM_KEY, running ? 1 : null)} onSamStart={restartWorker} background={previewMode === "auto" ? scheme : previewMode} edits={edits} onChange={setEdits} />
+                <Editor original={cutout.original} mask={cutout.mask} photo={file!} samOff={samOff} onSamRunning={(running) => setRunning(SAM_KEY, running ? 1 : null)} onSamStart={releaseWorker} onSamReset={() => { writeNumber(SAM_OFF_KEY, null); setSamOff(false); }} background={previewMode === "auto" ? scheme : previewMode} fill={bgColor} edits={edits} onChange={setEdits} />
               ) : (
                 <div className="preview-grid single">
                   <div className="preview-panel">
@@ -558,7 +631,7 @@ export default function App() {
               {memory && warning(chosen, freeMB, deviceInfo) && <p className="note warning" role="status">{warning(chosen, freeMB, deviceInfo)}</p>}
               {LEVELS.map((info, i) => {
                 const reason = whyNot(i as Level, cap, deviceInfo);
-                return reason ? <p className="note" key={info.name}>{info.name} is off: {reason}.</p> : null;
+                return reason ? <p className="note" key={info.name}>{info.name} is off: {reason}.{cap === 2 && i === 3 && !deviceInfo.phone && <> <button type="button" className="link-button" onClick={() => { writeNumber(CAP_KEY, null); setCap(3); }}>Turn it back on</button></>}</p> : null;
               })}
             </div>
           )}
@@ -572,7 +645,7 @@ export default function App() {
             {!file ? (
               <button className="button-primary" type="button" onClick={() => inputRef.current?.click()}><Icon name="upload" /> Choose an image</button>
             ) : cutout ? (
-              <button className="button-primary" type="button" onClick={download} disabled={saving}><Icon name="download" /> {saving ? "Preparing PNG…" : "Download PNG"}</button>
+              <button className="button-primary" type="button" onClick={download} disabled={saving}><Icon name="download" /> {saving ? "Preparing file…" : `Download ${saveKind.ext.toUpperCase()}`}</button>
             ) : (
               <button className="button-primary" type="button" onClick={processImage} disabled={busy}>
                 <Icon name="sparkles" /> {busy ? "Removing background…" : "Remove background"}
@@ -581,6 +654,27 @@ export default function App() {
           </div>
 
           {cutout && (
+            <div className="preview-options" aria-label="Share">
+              {canShareFiles && <button type="button" onClick={share} disabled={saving}>Share</button>}
+              {canCopy && <button type="button" onClick={copy} disabled={saving}>Copy image</button>}
+              <button type="button" aria-pressed={bgOpen} className={bgOpen || bgColor ? "selected" : ""} onClick={() => setBgOpen(!bgOpen)}>Change background</button>
+            </div>
+          )}
+
+          {cutout && bgOpen && (
+            <div className="preview-options swatches" aria-label="Background colour">
+              <button type="button" className={bgColor === null ? "selected" : ""} onClick={() => setBgColor(null)}>None</button>
+              {SWATCHES.map((colour) => (
+                <button key={colour} type="button" className={`swatch ${bgColor === colour ? "selected" : ""}`} style={{ background: colour }} aria-label={`Background ${colour}`} aria-pressed={bgColor === colour} onClick={() => setBgColor(colour)} />
+              ))}
+              <label className="swatch custom" aria-label="Pick any colour">
+                <input type="color" value={bgColor ?? "#ffffff"} onChange={(event) => setBgColor(event.target.value)} />
+              </label>
+            </div>
+          )}
+          {cutout && uploadFormat === "jpeg" && !bgColor && <p className="note">JPG can't be transparent, so this saves as PNG. Pick a background to save as JPG.</p>}
+
+          {cutout && !bgColor && (
             <div className="preview-options" aria-label="Preview background">
               <span>Preview background</span>
               <button type="button" className={previewMode === "auto" ? "selected" : ""} onClick={() => setPreviewMode("auto")}>Auto</button>

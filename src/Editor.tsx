@@ -13,6 +13,8 @@ type Props = {
   original: ImageBitmap;
   mask: ImageBitmap;
   background: string;
+  /** A chosen background colour, or null for the preview background. */
+  fill: string | null;
   /** The mask already has finished edges, so they must not be hardened or snapped. */
   /** The photo file, for the selection model. */
   photo: File;
@@ -20,11 +22,12 @@ type Props = {
   samOff: boolean;
   onSamRunning: (running: boolean) => void;
   onSamStart: () => void;
+  onSamReset: () => void;
   edits: Edits;
   onChange: (edits: Edits) => void;
 };
 
-export default function Editor({ original, mask, background, photo, samOff, onSamRunning, onSamStart, edits, onChange }: Props) {
+export default function Editor({ original, mask, background, fill, photo, samOff, onSamRunning, onSamStart, onSamReset, edits, onChange }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const baseRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef<{ id: number; stroke: Stroke } | null>(null);
@@ -34,6 +37,8 @@ export default function Editor({ original, mask, background, photo, samOff, onSa
   const [future, setFuture] = useState<Edits[]>([]);
   const [hint, setHint] = useState("");
   const samRef = useRef<Worker | null>(null);
+  // Every outline made here, freed when the editor closes.
+  const masksRef = useRef<ImageBitmap[]>([]);
   const [sam, setSam] = useState<"idle" | "loading" | "ready">("idle");
   const [picking, setPicking] = useState(false);
   const editsRef = useRef(edits);
@@ -64,7 +69,7 @@ export default function Editor({ original, mask, background, photo, samOff, onSa
     setPicking(false);
   }
   // Leaving the editor (a new photo) frees the selection model.
-  useEffect(() => () => { samRef.current?.terminate(); onSamRunning(false); }, []);
+  useEffect(() => () => { samRef.current?.terminate(); onSamRunning(false); masksRef.current.forEach((bitmap) => bitmap.close()); masksRef.current = []; }, []);
 
   function startSam() {
     if (samRef.current) return;
@@ -90,6 +95,7 @@ export default function Editor({ original, mask, background, photo, samOff, onSa
         if (!message.mask) return setHint("Couldn't outline anything there. Try tapping the middle of it.");
         try {
           const bitmap = await createImageBitmap(message.mask);
+          masksRef.current.push(bitmap);
           setHint("");
           const current = editsRef.current;
           applyEdits({ ...current, strokes: [...current.strokes, { mode: "add-mask", size: 0, points: [], mask: bitmap, box: message.box }] });
@@ -113,7 +119,8 @@ export default function Editor({ original, mask, background, photo, samOff, onSa
     setHint("");
     hideRing();
     if (next === "add-mask") {
-      if (sam === "idle") startSam();
+      if (samOff) { onSamReset(); setHint("Tap add is on again. Tap it once more to load it."); setTool("move"); }
+      else if (sam === "idle") startSam();
       else if (sam === "ready") setHint("Tap something the AI missed to add it back.");
     }
   }
@@ -155,9 +162,31 @@ export default function Editor({ original, mask, background, photo, samOff, onSa
   const width = Math.max(1, Math.round(original.width * scale));
   const height = Math.max(1, Math.round(original.height * scale));
 
+  // Before/after: the left part of the picture shows the original photo.
+  const [split, setSplit] = useState<number | null>(null);
+  const splitRef = useRef<number | null>(null);
+  splitRef.current = split;
+
   function redraw(strokes: Stroke[]) {
-    if (canvasRef.current && baseRef.current) compose(canvasRef.current, baseRef.current, original, strokes);
+    const canvas = canvasRef.current;
+    if (!canvas || !baseRef.current) return;
+    compose(canvas, baseRef.current, original, strokes);
+    const at = splitRef.current;
+    if (at === null) return;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    const x = Math.round((canvas.width * at) / 100);
+    context.save();
+    context.beginPath();
+    context.rect(0, 0, x, canvas.height);
+    context.clip();
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(original, 0, 0, canvas.width, canvas.height);
+    context.restore();
+    context.fillStyle = "#fff";
+    context.fillRect(Math.max(0, x - 1), 0, 2, canvas.height);
   }
+  useEffect(() => redraw(edits.strokes), [split]);
 
   // iOS caps total canvas memory and frees it late unless the size is zeroed.
   // Declared before the drawing effect: React's development mode runs this
@@ -193,7 +222,7 @@ export default function Editor({ original, mask, background, photo, samOff, onSa
   }
 
   function start(event: PointerEvent<HTMLCanvasElement>) {
-    if (tool === "move" || drawingRef.current) return;
+    if (split !== null || tool === "move" || drawingRef.current) return;
     if (tool === "remove-area" || tool === "fill-area" || tool === "add-mask") {
       tapRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
       return;
@@ -256,13 +285,13 @@ export default function Editor({ original, mask, background, photo, samOff, onSa
     redraw(edits.strokes);
   }
 
-  const tools: [Tool, string][] = [["move", "Move"], ["erase", "Erase"], ["restore", "Restore"], ["remove-area", "Tap remove"], ["fill-area", "Tap fill"], ...(samOff ? [] : [["add-mask", "Tap add"] as [Tool, string]])];
+  const tools: [Tool, string][] = [["move", "Move"], ["erase", "Erase"], ["restore", "Restore"], ["remove-area", "Tap remove"], ["fill-area", "Tap fill"], ["add-mask", samOff ? "Tap add (off)" : "Tap add"]];
 
   return (
     <div className="editor">
       <div
-        className={`edit-frame result-frame ${background} ${zoom > 1 ? "zoomed" : ""}`}
-        style={zoom > 1 ? { height: fitRef.current.height + 2 } : undefined}
+        className={`edit-frame result-frame ${fill ? "" : background} ${zoom > 1 ? "zoomed" : ""}`}
+        style={{ ...(zoom > 1 ? { height: fitRef.current.height + 2 } : {}), ...(fill ? { background: fill } : {}) }}
       >
         <canvas
           ref={canvasRef}
@@ -280,6 +309,13 @@ export default function Editor({ original, mask, background, photo, samOff, onSa
       </div>
       <div ref={ringRef} className="brush-ring" aria-hidden="true" />
 
+      {split !== null && (
+        <label className="slider">
+          <span>Before ↔ After</span>
+          <input type="range" min={0} max={100} value={split} onChange={(event) => setSplit(Number(event.target.value))} />
+        </label>
+      )}
+
       <div className="preview-options" aria-label="Zoom">
         <span>Zoom</span>
         {ZOOMS.map((level) => (
@@ -295,6 +331,7 @@ export default function Editor({ original, mask, background, photo, samOff, onSa
         <button type="button" disabled={!past.length} onClick={undo}>Undo</button>
         <button type="button" disabled={!future.length} onClick={redo}>Redo</button>
         <button type="button" disabled={!canRevert} onClick={() => applyEdits(DEFAULT_EDITS)}>Revert</button>
+        <button type="button" aria-pressed={split !== null} className={split !== null ? "selected" : ""} onClick={() => setSplit(split === null ? 50 : null)}>Compare</button>
       </div>
 
       {hint && <p className="note" role="status">{hint}</p>}

@@ -265,15 +265,40 @@ export function compose(target: HTMLCanvasElement, base: HTMLCanvasElement, orig
 }
 
 /** Renders the final PNG at the original size using a single full-size canvas. */
-export async function exportPng(original: ImageBitmap, mask: ImageBitmap, options: MaskOptions, strokes: Stroke[]) {
+export type ExportKind = { mime: "image/png" | "image/jpeg" | "image/webp"; ext: "png" | "jpg" | "webp" };
+
+/** Same format as the uploaded photo where possible. JPG can't be transparent, so it needs a background. */
+export function exportKind(upload: "png" | "jpeg" | "webp", background: string | null): ExportKind {
+  if (upload === "jpeg" && background) return { mime: "image/jpeg", ext: "jpg" };
+  if (upload === "webp") return { mime: "image/webp", ext: "webp" };
+  return { mime: "image/png", ext: "png" };
+}
+
+export async function exportImage(original: ImageBitmap, mask: ImageBitmap, options: MaskOptions, strokes: Stroke[], kind: ExportKind, background: string | null) {
   const target = sizedCanvas(original.width, original.height);
   try {
     drawBase(target, original, mask, options);
     paintStrokes(target, original, strokes);
-    const blob = await new Promise<Blob | null>((resolve) => target.toBlob(resolve, "image/png"));
-    if (!blob) throw new Error("PNG export failed.");
-    return blob;
+    if (background) {
+      // The cutout goes on top of a plain colour.
+      const flat = sizedCanvas(original.width, original.height);
+      const context = context2d(flat);
+      context.fillStyle = background;
+      context.fillRect(0, 0, flat.width, flat.height);
+      context.drawImage(target, 0, 0);
+      target.width = target.height = 0;
+      try { return await toBlob(flat, kind); } finally { flat.width = flat.height = 0; }
+    }
+    return await toBlob(target, kind);
   } finally {
     target.width = target.height = 0;
   }
+}
+
+async function toBlob(canvas: HTMLCanvasElement, kind: ExportKind) {
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, kind.mime, 0.95));
+  // A browser that can't write this format falls back to PNG; say so instead of mislabelling it.
+  if (!blob) throw new Error("Export failed.");
+  if (blob.type !== kind.mime) throw new Error(`This browser can't save ${kind.ext.toUpperCase()} files.`);
+  return blob;
 }
