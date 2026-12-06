@@ -14,8 +14,9 @@ jobs:
         with:
           node-version: 22
       - run: npm install
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lockfile
-          path: package-lock.json
+      - run: |
+          echo LOCK-BEGIN
+          base64 -w0 package-lock.json | fold -w 3000
+          echo
+          echo LOCK-END
       - run: npm run build
