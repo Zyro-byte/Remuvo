@@ -689,7 +689,7 @@ export default function App() {
             <span>{status}</span>
             {device && !busy && <span className="device-chip">{LEVELS[usedLevel].name.toUpperCase()} · {device === "webgpu" ? "GPU" : "CPU"}</span>}
           </div>
-          {busy && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}
+          {busy && <div className="progress-track"><span style={{ transform: `scaleX(${Math.max(0, Math.min(100, progress)) / 100})` }} /></div>}
           {error && <div className="error-message" role="alert">{error}</div>}
         </section>
 

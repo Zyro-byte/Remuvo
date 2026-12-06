@@ -19,9 +19,9 @@ h1, h2, p { margin: 0; }
 .masthead nav { display: flex; align-items: center; gap: 8px; }
 .nav-pill, .theme-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border-radius: 999px; font-size: 15px; font-weight: 500; }
 .nav-pill { padding: 10px 19px; background: var(--soft); }
-.nav-pill:hover { background: var(--line); }
+
 .theme-toggle { width: 44px; padding: 0; border: 1px solid var(--line); background: transparent; }
-.theme-toggle:hover { background: var(--soft); }
+
 .theme-toggle svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 
 .stage { width: min(1100px, 100%); min-height: calc(100vh - 80px); margin: auto; padding: 48px 32px 80px; }
@@ -37,7 +37,7 @@ h1, h2, p { margin: 0; }
 .card-header p { margin-top: 14px; color: var(--dim); font-size: 15px; }
 
 .dropzone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 220px; padding: 24px; border: 1px dashed var(--line); border-radius: 8px; background: var(--bg); }
-.dropzone:hover, .dropzone.dragging { border-color: var(--dim); }
+.dropzone.dragging { border-color: var(--dim); }
 .dropzone strong { font-size: 17px; font-weight: 500; }
 .drop-subtitle { color: var(--dim); font-size: 14px; }
 
@@ -55,9 +55,9 @@ h1, h2, p { margin: 0; }
 .editor-actions { display: flex; justify-content: center; gap: 12px; margin-top: 24px; }
 .button-primary, .button-quiet { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 50px; padding: 12px 20px; border: 0; border-radius: 999px; font-size: 15px; font-weight: 500; }
 .button-primary { flex: 1; max-width: 480px; background: var(--fg); color: var(--bg); }
-.button-primary:hover:not(:disabled) { opacity: .85; }
+
 .button-quiet { background: var(--soft); }
-.button-quiet:hover { background: var(--line); }
+
 
 .preview-options { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; margin-top: 16px; color: var(--dim); font-size: 13px; }
 .preview-options button { min-height: 36px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 999px; background: transparent; }
@@ -68,7 +68,7 @@ h1, h2, p { margin: 0; }
 .status-pulse.active { background: var(--fg); animation: pulse 1.3s ease-in-out infinite; }
 .device-chip { padding: 2px 8px; border-radius: 999px; background: var(--soft); font-size: 11px; }
 .progress-track { height: 3px; margin-top: 10px; overflow: hidden; border-radius: 999px; background: var(--line); }
-.progress-track span { display: block; height: 100%; background: var(--fg); transition: width .25s ease; }
+.progress-track span { display: block; width: 100%; height: 100%; background: var(--fg); transform-origin: left; transition: transform .25s ease; }
 .error-message { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--danger); border-radius: 8px; color: var(--danger); font-size: 13px; text-align: center; overflow-wrap: anywhere; }
 
 @keyframes pulse { 50% { opacity: .4; } }
@@ -88,7 +88,12 @@ h1, h2, p { margin: 0; }
   .editor-actions { flex-direction: column-reverse; }
   .button-primary { flex: none; max-width: none; }
 }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  .editor-card, .intro h1, .intro p, .swatches { animation-name: fade; }
+  button:active:not(:disabled), .swatch:active, .swatch.selected, .dropzone.dragging { transform: none; }
+  .status-pulse.active { animation: none; }
+  .progress-track span { transition: none; }
+}
 
 .edit-frame { display: flex; justify-content: center; margin-top: 16px; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 .edit-frame canvas { display: block; max-width: 100%; max-height: 75vh; }
@@ -154,12 +159,12 @@ button:active:not(:disabled) { transform: scale(.97); }
 /* Things arrive instead of popping in. */
 @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
-.editor-card { animation: rise .5s var(--ease) both; }
-.intro h1, .intro p { animation: rise .6s var(--ease) both; }
+.editor-card { animation: rise .3s var(--ease) both; }
+.intro h1, .intro p { animation: rise .45s var(--ease) both; }
 .intro p { animation-delay: .08s; }
-.preview-grid, .edit-frame, .model-picker, .swatches, .error-message, .processing-status { animation: fade .35s var(--ease) both; }
-.swatches { animation-name: rise; animation-duration: .3s; }
-.progress-track span { transition: width .4s var(--ease); }
+.preview-grid, .edit-frame, .model-picker, .swatches, .error-message, .processing-status { animation: fade .2s var(--ease) both; }
+.swatches { animation-name: rise; animation-duration: .25s; }
+.progress-track span { transition: transform .4s var(--ease); }
 .status-pulse.active { animation-duration: 1.6s; }
 
 /* Reserved space, so changing messages don't push the page around. */
@@ -180,5 +185,17 @@ button:active:not(:disabled) { transform: scale(.97); }
   .swatches::-webkit-scrollbar { display: none; }
   .swatches > * { flex: none; }
 }
-@media (hover: none) { .nav-pill:hover, .button-quiet:hover, .theme-toggle:hover { background: inherit; } .button-primary:hover:not(:disabled) { opacity: 1; } }
+
 .model-picker > span { text-align: center; }
+
+/* Hover only where there is a real pointer, so taps don't leave it stuck. */
+@media (hover: hover) and (pointer: fine) {
+  .nav-pill:hover { background: var(--line); }
+  .theme-toggle:hover { background: var(--soft); }
+  .button-primary:hover:not(:disabled) { opacity: .85; }
+  .button-quiet:hover { background: var(--line); }
+  .dropzone:hover { border-color: var(--dim); }
+}
+html { -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+button, [role="button"] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+input { font-size: 16px; }
