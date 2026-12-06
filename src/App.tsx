@@ -12,7 +12,11 @@ type WorkerMessage =
   | { type: "trying"; tier: Tier }
   | { type: "trying-max" }
   | { type: "max-failed"; network: boolean }
-  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean; remember: boolean };
+  | { type: "test-failed"; message: string }
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean; remember: boolean; test?: boolean };
+
+// Hidden: open the site with ?model=mobile to try the phone-sized test model.
+const TEST_MODEL = new URLSearchParams(location.search).get("model") === "mobile";
 
 // Keep full-resolution canvas work within a safer memory budget on each device.
 function maxPixelsForDevice(): number {
@@ -34,6 +38,9 @@ const REFINING_KEY = "remuvo_refining";
 const REFINE_OFF_KEY = "remuvo_refine_off";
 // Set once keeping the first model loaded proved too much for this device.
 const FREE_KEY = "remuvo_free_model";
+// Set while the tap-to-add model loads or runs; still there on load means the page crashed in it.
+const SAM_KEY = "remuvo_selecting";
+const SAM_OFF_KEY = "remuvo_selecting_off";
 // The user's choice of the optional 520 MB model.
 const MAX_KEY = "remuvo_max_quality";
 // Stored under RUNNING_KEY while that model runs, so a crash turns it off.
@@ -118,8 +125,10 @@ export default function App() {
   const [usePrecise, setUsePrecise] = useState(true);
   const [maxQuality, setMaxQuality] = useState(() => canOfferMax() && readNumber(MAX_KEY) === 1);
   const [usedMax, setUsedMax] = useState(false);
+  const [usedTest, setUsedTest] = useState(false);
   const [maxNote, setMaxNote] = useState("");
   const [maxAvailable, setMaxAvailable] = useState(false);
+  const [samOff, setSamOff] = useState(() => readNumber(SAM_OFF_KEY) === 1);
   const pasteRef = useRef<(event: ClipboardEvent) => void>(() => {});
   const [file, setFile] = useState<File | null>(null);
   const [sourceUrl, setSourceUrl] = useState("");
@@ -150,6 +159,9 @@ export default function App() {
         setRunning(RUNNING_KEY, message.tier);
       } else if (message.type === "trying-max") {
         setRunning(RUNNING_KEY, MAX_RUNNING);
+      } else if (message.type === "test-failed") {
+        setRunning(RUNNING_KEY, null);
+        setMaxNote(`Test model failed: ${message.message}. The normal model was used.`);
       } else if (message.type === "max-failed") {
         setRunning(RUNNING_KEY, null);
         if (message.network) {
@@ -166,7 +178,7 @@ export default function App() {
         fail(message.message, "Processing stopped");
       } else {
         // Remember a fallback so this device keeps a single model.
-        if (!message.max && message.remember && message.tier > startingTier()) writeNumber(TIER_KEY, message.tier);
+        if (!message.max && !message.test && message.remember && message.tier > startingTier()) writeNumber(TIER_KEY, message.tier);
         void showResult(message, jobRef.current);
       }
     };
@@ -270,6 +282,12 @@ export default function App() {
       }
       link.href = appIcon;
     }
+    if (readNumber(SAM_KEY) !== null) {
+      setRunning(SAM_KEY, null);
+      writeNumber(SAM_OFF_KEY, 1);
+      setSamOff(true);
+      setError("The page closed while using Tap add, probably out of memory. That tool is now off on this device.");
+    }
     const refineCrash = readNumber(REFINING_KEY);
     if (refineCrash !== null) {
       setRunning(REFINING_KEY, null);
@@ -293,10 +311,10 @@ export default function App() {
       setError("The last run closed the page, probably out of memory. This device will now use a smaller model. Please try again.");
     }
     // A normal reload or close is not a crash.
-    const leaving = () => { writeNumber(RUNNING_KEY, null); writeNumber(REFINING_KEY, null); };
+    const leaving = () => { writeNumber(RUNNING_KEY, null); writeNumber(REFINING_KEY, null); writeNumber(SAM_KEY, null); };
     window.addEventListener("pagehide", leaving);
     const visibility = () => {
-      for (const key of [RUNNING_KEY, REFINING_KEY]) writeNumber(key, document.hidden ? null : running.get(key) ?? null);
+      for (const key of [RUNNING_KEY, REFINING_KEY, SAM_KEY]) writeNumber(key, document.hidden ? null : running.get(key) ?? null);
     };
     document.addEventListener("visibilitychange", visibility);
     // Ask the browser not to evict the downloaded model.
@@ -339,6 +357,7 @@ export default function App() {
       setRunning(RUNNING_KEY, null);
       setTier(message.tier);
       setUsedMax(message.max);
+      setUsedTest(!!message.test);
       setDevice(message.device);
       setStatus(`Done · ${message.width.toLocaleString()} × ${message.height.toLocaleString()}`);
       setProgress(100);
@@ -395,7 +414,7 @@ export default function App() {
       if (pixels > maxPixels) {
         throw new Error(`This image is too large for this device. Please use an image under ${Math.round(maxPixels / 1_000_000)} megapixels for reliable browser memory usage.`);
       }
-      workerRef.current.postMessage({ file, tier: startingTier(), precise: !readNumber(REFINE_OFF_KEY), max: maxQuality && maxAvailable });
+      workerRef.current.postMessage({ file, tier: startingTier(), precise: !readNumber(REFINE_OFF_KEY), max: maxQuality && maxAvailable, test: TEST_MODEL });
       setStatus("Starting the AI model…");
     } catch (cause) {
       if (job !== jobRef.current) return;
@@ -506,7 +525,7 @@ export default function App() {
           ) : (
             <>
               {cutout ? (
-                <Editor original={cutout.original} mask={preciseMask && usePrecise ? preciseMask : cutout.mask} precise={preciseMask !== null && usePrecise} background={previewMode} edits={edits} onChange={setEdits} />
+                <Editor original={cutout.original} mask={preciseMask && usePrecise ? preciseMask : cutout.mask} precise={preciseMask !== null && usePrecise} photo={file!} samOff={samOff} samBlocked={refining !== null} onSamRunning={(running) => setRunning(SAM_KEY, running ? 1 : null)} onSamStart={restartWorker} background={previewMode} edits={edits} onChange={setEdits} />
               ) : (
                 <div className="preview-grid single">
                   <div className="preview-panel">
@@ -576,7 +595,7 @@ export default function App() {
           <div className="processing-status" role="status" aria-live="polite">
             <span className={busy ? "status-pulse active" : "status-pulse"} />
             <span>{status}</span>
-            {device && !busy && <span className="device-chip">{usedMax ? "MAX" : TIER_NAMES[tier]} · {device === "webgpu" ? "GPU" : "CPU"}</span>}
+            {device && !busy && <span className="device-chip">{usedTest ? "TEST" : usedMax ? "MAX" : TIER_NAMES[tier]} · {device === "webgpu" ? "GPU" : "CPU"}</span>}
           </div>
           {busy && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}
           {error && <div className="error-message" role="alert">{error}</div>}

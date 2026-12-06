@@ -1,4 +1,4 @@
-import { snapToEdges, solidAlpha, tidyAlpha } from "./refine";
+import { cleanEdgeColour, snapToEdges, solidAlpha, tidyAlpha } from "./refine";
 
 // Edge snapping runs at this size to keep memory use low.
 const SNAP_SIDE = 1536;
@@ -6,7 +6,14 @@ const SNAP_SIDE = 1536;
 export type MaskOptions = { strength: number; solid: boolean; sharpen: boolean };
 export type Point = { x: number; y: number };
 // "-area" modes act on the whole connected patch under one tapped point.
-export type Stroke = { mode: "erase" | "restore" | "remove-area" | "fill-area"; size: number; points: Point[] };
+export type Stroke = {
+  mode: "erase" | "restore" | "remove-area" | "fill-area" | "add-mask";
+  size: number;
+  points: Point[];
+  /** "add-mask": an outline from the selection model, and where it sits (0 to 1). */
+  mask?: ImageBitmap;
+  box?: [number, number, number, number];
+};
 // Patches are found at this size, so the preview and the export agree.
 const AREA_SIDE = 1400;
 
@@ -87,6 +94,7 @@ export function drawBase(target: HTMLCanvasElement, original: ImageBitmap, mask:
   }
   // Always on: remove loose specks and fill small holes. Brush edits come after.
   tidyAlpha(image.data, width, height);
+  cleanEdgeColour(image.data, width, height);
   context.putImageData(image, 0, 0);
 }
 
@@ -182,6 +190,26 @@ function paintArea(target: HTMLCanvasElement, original: ImageBitmap, mode: "remo
   area.shape.width = area.shape.height = 0;
 }
 
+/** Brings back the photo inside an outline, working only on the outline's bounding box. */
+function paintPicked(target: HTMLCanvasElement, original: ImageBitmap, mask: ImageBitmap, box: [number, number, number, number]) {
+  const [x0, y0, x1, y1] = box;
+  const x = Math.floor(x0 * target.width), y = Math.floor(y0 * target.height);
+  const width = Math.min(target.width - x, Math.ceil((x1 - x0) * target.width) + 1);
+  const height = Math.min(target.height - y, Math.ceil((y1 - y0) * target.height) + 1);
+  if (width < 1 || height < 1) return;
+  const patch = sizedCanvas(width, height);
+  const context = context2d(patch);
+  context.imageSmoothingQuality = "high";
+  context.drawImage(mask, x0 * mask.width, y0 * mask.height, (x1 - x0) * mask.width + 1, (y1 - y0) * mask.height + 1, 0, 0, width, height);
+  context.globalCompositeOperation = "source-in";
+  const scaleX = original.width / target.width, scaleY = original.height / target.height;
+  context.drawImage(original, x * scaleX, y * scaleY, width * scaleX, height * scaleY, 0, 0, width, height);
+  const out = context2d(target);
+  out.globalCompositeOperation = "source-over";
+  out.drawImage(patch, x, y);
+  patch.width = patch.height = 0;
+}
+
 /** Paints brush strokes onto an existing cutout. Coordinates use original image pixels. */
 function paintStrokes(target: HTMLCanvasElement, original: ImageBitmap, strokes: Stroke[]) {
   if (!strokes.length) return;
@@ -199,6 +227,10 @@ function paintStrokes(target: HTMLCanvasElement, original: ImageBitmap, strokes:
   context.lineJoin = "round";
   for (const stroke of strokes) {
     if (!stroke.points.length) continue;
+    if (stroke.mode === "add-mask") {
+      if (stroke.mask && stroke.box) paintPicked(target, original, stroke.mask, stroke.box);
+      continue;
+    }
     if (stroke.mode === "remove-area" || stroke.mode === "fill-area") {
       paintArea(target, original, stroke.mode, stroke.points[0].x * scale, stroke.points[0].y * scale);
       continue;

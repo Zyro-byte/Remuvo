@@ -150,3 +150,52 @@ export function tidyAlpha(data: Uint8ClampedArray, width: number, height: number
     }
   }
 }
+
+/**
+ * Removes the old background's colour from soft edge pixels. Colours from solid
+ * pixels are carried outward over up to three rings and mixed in by how
+ * transparent each edge pixel is. Solid pixels are never changed.
+ */
+export function cleanEdgeColour(data: Uint8ClampedArray, width: number, height: number) {
+  const ring = new Uint8Array(width * height); // 0: soft, 1: solid, 2+: filled in a pass, 255: clear
+  const soft: number[] = [];
+  for (let i = 0; i < ring.length; i++) {
+    const a = data[i * 4 + 3];
+    if (a >= 245) ring[i] = 1;
+    else if (a > 0) soft.push(i);
+    else ring[i] = 255;
+  }
+  if (!soft.length) return;
+  const original = new Uint8ClampedArray(soft.length * 3);
+  soft.forEach((i, n) => original.set(data.subarray(i * 4, i * 4 + 3), n * 3));
+
+  const filled: number[] = [];
+  for (let pass = 1; pass <= 3; pass++) {
+    const found: number[] = [];
+    for (const i of soft) {
+      if (ring[i] !== 0) continue;
+      const x = i % width, y = (i - x) / width;
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const u = x + dx, v = y + dy;
+          if (u < 0 || v < 0 || u >= width || v >= height) continue;
+          const j = v * width + u;
+          // Only pixels known before this pass, so the colour spreads one ring at a time.
+          if (ring[j] === 0 || ring[j] === 255 || ring[j] > pass) continue;
+          r += data[j * 4]; g += data[j * 4 + 1]; b += data[j * 4 + 2]; n++;
+        }
+      }
+      if (n) { data[i * 4] = r / n; data[i * 4 + 1] = g / n; data[i * 4 + 2] = b / n; found.push(i); }
+    }
+    for (const i of found) { ring[i] = pass + 1; filled.push(i); }
+  }
+  const index = new Map<number, number>();
+  soft.forEach((i, n) => index.set(i, n));
+  for (const i of soft) {
+    const n = index.get(i)!;
+    if (ring[i] === 0) continue; // out of reach: keep the photo's own colour
+    const a = data[i * 4 + 3] / 255;
+    for (let c = 0; c < 3; c++) data[i * 4 + c] = original[n * 3 + c] * a + data[i * 4 + c] * (1 - a);
+  }
+}

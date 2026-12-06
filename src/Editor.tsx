@@ -6,7 +6,7 @@ const PREVIEW_SIDE = 1400;
 
 export type Edits = MaskOptions & { strokes: Stroke[] };
 export const DEFAULT_EDITS: Edits = { strength: 50, solid: true, sharpen: true, strokes: [] };
-type Tool = "move" | "erase" | "restore" | "remove-area" | "fill-area";
+type Tool = "move" | "erase" | "restore" | "remove-area" | "fill-area" | "add-mask";
 const ZOOMS = [1, 2, 4];
 
 type Props = {
@@ -15,11 +15,18 @@ type Props = {
   background: string;
   /** The mask already has finished edges, so they must not be hardened or snapped. */
   precise: boolean;
+  /** The photo file, for the selection model. */
+  photo: File;
+  /** The selection model crashed this device before, or the precise step is still running. */
+  samOff: boolean;
+  samBlocked: boolean;
+  onSamRunning: (running: boolean) => void;
+  onSamStart: () => void;
   edits: Edits;
   onChange: (edits: Edits) => void;
 };
 
-export default function Editor({ original, mask, background, precise, edits, onChange }: Props) {
+export default function Editor({ original, mask, background, precise, photo, samOff, samBlocked, onSamRunning, onSamStart, edits, onChange }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const baseRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef<{ id: number; stroke: Stroke } | null>(null);
@@ -28,12 +35,17 @@ export default function Editor({ original, mask, background, precise, edits, onC
   const [past, setPast] = useState<Edits[]>([]);
   const [future, setFuture] = useState<Edits[]>([]);
   const [hint, setHint] = useState("");
+  const samRef = useRef<Worker | null>(null);
+  const [sam, setSam] = useState<"idle" | "loading" | "ready">("idle");
+  const [picking, setPicking] = useState(false);
+  const editsRef = useRef(edits);
+  editsRef.current = edits;
   const [zoom, setZoom] = useState(1);
   const fitRef = useRef({ width: 0, height: 0 });
   const ringRef = useRef<HTMLDivElement>(null);
   const tapRef = useRef<{ id: number; x: number; y: number } | null>(null);
   const isBrush = tool === "erase" || tool === "restore";
-  const isTap = tool === "remove-area" || tool === "fill-area";
+  const isTap = tool === "remove-area" || tool === "fill-area" || tool === "add-mask";
 
   // Outline of the brush under the pointer.
   function showRing(event: PointerEvent<HTMLCanvasElement>) {
@@ -46,10 +58,67 @@ export default function Editor({ original, mask, background, precise, edits, onC
   }
   const hideRing = () => { if (ringRef.current) ringRef.current.style.display = "none"; };
 
+  function stopSam() {
+    samRef.current?.terminate();
+    samRef.current = null;
+    onSamRunning(false);
+    setSam("idle");
+    setPicking(false);
+  }
+  // Leaving the editor (a new photo) frees the selection model.
+  useEffect(() => () => { samRef.current?.terminate(); onSamRunning(false); }, []);
+
+  function startSam() {
+    if (samRef.current || samBlocked) return;
+    // Free the first model's memory before this one loads.
+    onSamStart();
+    onSamRunning(true);
+    setSam("loading");
+    setHint("Loading the selection model. The first time it downloads.");
+    const worker = new Worker(new URL("./sam.worker.ts", import.meta.url), { type: "module" });
+    samRef.current = worker;
+    worker.onmessage = async (event) => {
+      if (samRef.current !== worker) return;
+      const message = event.data;
+      if (message.type === "progress") {
+        setHint(`Loading the selection model… ${Math.round(message.progress)}%`);
+      } else if (message.type === "ready") {
+        onSamRunning(false);
+        setSam("ready");
+        setHint("Tap something the AI missed to add it back.");
+      } else if (message.type === "mask") {
+        onSamRunning(false);
+        setPicking(false);
+        if (!message.mask) return setHint("Couldn't outline anything there. Try tapping the middle of it.");
+        try {
+          const bitmap = await createImageBitmap(message.mask);
+          setHint("");
+          const current = editsRef.current;
+          applyEdits({ ...current, strokes: [...current.strokes, { mode: "add-mask", size: 0, points: [], mask: bitmap, box: message.box }] });
+        } catch { setHint("Couldn't use that outline."); }
+      } else {
+        console.warn("Selection model failed.", message.message);
+        stopSam();
+        setHint("The selection model couldn't run here. The other tools still work.");
+      }
+    };
+    worker.onerror = (event) => {
+      event.preventDefault();
+      stopSam();
+      setHint("The selection model couldn't run here. The other tools still work.");
+    };
+    worker.postMessage({ type: "load", photo });
+  }
+
   function chooseTool(next: Tool) {
     setTool(next);
     setHint("");
     hideRing();
+    if (next === "add-mask") {
+      if (samBlocked) setHint("Wait for the precise step to finish, or skip it, then try again.");
+      else if (sam === "idle") startSam();
+      else if (sam === "ready") setHint("Tap something the AI missed to add it back.");
+    }
   }
 
   function chooseZoom(next: number) {
@@ -128,7 +197,7 @@ export default function Editor({ original, mask, background, precise, edits, onC
 
   function start(event: PointerEvent<HTMLCanvasElement>) {
     if (tool === "move" || drawingRef.current) return;
-    if (tool === "remove-area" || tool === "fill-area") {
+    if (tool === "remove-area" || tool === "fill-area" || tool === "add-mask") {
       tapRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
       return;
     }
@@ -144,10 +213,18 @@ export default function Editor({ original, mask, background, precise, edits, onC
   function tap(event: PointerEvent<HTMLCanvasElement>) {
     const from = tapRef.current;
     tapRef.current = null;
-    if (tool !== "remove-area" && tool !== "fill-area") return;
+    if (tool !== "remove-area" && tool !== "fill-area" && tool !== "add-mask") return;
     // A finger that moved was scrolling, not tapping.
     if (!from || from.id !== event.pointerId || Math.hypot(event.clientX - from.x, event.clientY - from.y) > 10) return;
     const point = pointAt(event);
+    if (tool === "add-mask") {
+      if (sam !== "ready" || picking) return setHint(sam === "ready" ? "Working on the last tap…" : "The selection model is still loading.");
+      setPicking(true);
+      setHint("Outlining…");
+      onSamRunning(true);
+      samRef.current?.postMessage({ type: "pick", x: point.x / original.width, y: point.y / original.height });
+      return;
+    }
     if (!canvasRef.current || !hasArea(canvasRef.current, tool, point.x * scale, point.y * scale)) {
       setHint(tool === "fill-area" ? "Nothing to fill there. Tap inside a hole surrounded by the subject." : "Nothing to remove there.");
       return;
@@ -182,7 +259,7 @@ export default function Editor({ original, mask, background, precise, edits, onC
     redraw(edits.strokes);
   }
 
-  const tools: [Tool, string][] = [["move", "Move"], ["erase", "Erase"], ["restore", "Restore"], ["remove-area", "Tap remove"], ["fill-area", "Tap fill"]];
+  const tools: [Tool, string][] = [["move", "Move"], ["erase", "Erase"], ["restore", "Restore"], ["remove-area", "Tap remove"], ["fill-area", "Tap fill"], ...(samOff ? [] : [["add-mask", "Tap add"] as [Tool, string]])];
 
   return (
     <div className="editor">
