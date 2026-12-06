@@ -555,7 +555,6 @@ export default function App() {
                   {freeMB < LEVELS[chosen].needMB * 2 ? " (slower because free memory is low)" : ""}.
                 </p>
               ) : <p className="note">Checking free memory…</p>}
-              {memory?.estimated && <p className="note">Phones don't report free memory, so about {freeMB} MB is an estimate.</p>}
               {memory && warning(chosen, freeMB, deviceInfo) && <p className="note warning" role="status">{warning(chosen, freeMB, deviceInfo)}</p>}
               {LEVELS.map((info, i) => {
                 const reason = whyNot(i as Level, cap, deviceInfo);
