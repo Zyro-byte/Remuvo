@@ -1,5 +1,5 @@
 /* Flat monochrome design following the Car Washers staff portal. */
-@font-face { font-family: Figtree; src: url("/fonts/figtree-latin.woff2") format("woff2"); font-weight: 300 900; font-display: swap; }
+@font-face { font-family: Figtree; src: url("/fonts/figtree-latin.woff2") format("woff2"); font-weight: 300 900; font-display: optional; }
 :root { color-scheme: dark; --bg: #0a0a0a; --fg: #f5f5f5; --body: #d4d4d4; --dim: #a3a3a3; --line: #262626; --soft: #1c1c1c; --softer: #141414; --danger: #fda4af;
   font-family: Figtree, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
 :root[data-theme="light"] { color-scheme: light; --bg: #fff; --fg: #171717; --body: #262626; --dim: #737373; --line: #e5e5e5; --soft: #f5f5f5; --softer: #fafafa; --danger: #b91c1c; }
@@ -116,3 +116,69 @@ h1, h2, p { margin: 0; }
 .swatch.selected { outline: 2px solid currentColor; outline-offset: 2px; }
 .swatch.custom { position: relative; overflow: hidden; background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red); cursor: pointer; }
 .swatch.custom input { position: absolute; inset: -8px; width: 48px; height: 48px; opacity: 0; cursor: pointer; }
+
+/* ---- Polish: motion, Apple-style surfaces, phone-native feel, no layout shift ---- */
+:root { --ease: cubic-bezier(.22, 1, .36, 1); --shadow: 0 1px 2px rgba(0,0,0,.08), 0 12px 32px -12px rgba(0,0,0,.35); }
+:root[data-theme="light"] { --shadow: 0 1px 2px rgba(0,0,0,.05), 0 12px 32px -14px rgba(0,0,0,.18); }
+html { scrollbar-gutter: stable; -webkit-text-size-adjust: 100%; }
+body { overscroll-behavior-y: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+button, .dropzone, .swatch { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.stage { min-height: calc(100vh - 80px); min-height: calc(100dvh - 80px); }
+
+/* Frosted header, like a native navigation bar. */
+.masthead-wrap, header.masthead { position: sticky; top: 0; z-index: 20; }
+header.masthead { background: color-mix(in srgb, var(--bg) 78%, transparent); -webkit-backdrop-filter: saturate(180%) blur(18px); backdrop-filter: saturate(180%) blur(18px); max-width: none; padding-inline: max(32px, calc((100vw - 1376px) / 2)); }
+
+/* Softer, continuous-feeling corners and a gentle lift. */
+.editor-card { border-radius: 24px; box-shadow: var(--shadow); }
+.dropzone, .preview-frame, .edit-frame { border-radius: 16px; }
+.dropzone { transition: border-color .25s var(--ease), background-color .25s var(--ease), transform .25s var(--ease); }
+.dropzone.dragging { transform: scale(1.01); background: var(--soft); }
+
+/* Presses feel physical; everything eases instead of snapping. */
+button { transition: transform .2s var(--ease), background-color .2s var(--ease), opacity .2s var(--ease), border-color .2s var(--ease), color .2s var(--ease); }
+button:active:not(:disabled) { transform: scale(.97); }
+.button-primary, .button-quiet { min-height: 52px; }
+.nav-pill:active, .theme-toggle:active { transform: scale(.95); }
+
+/* Option rows read as segmented controls, with 44px touch targets. */
+.preview-options { gap: 6px; }
+.preview-options button { min-height: 44px; padding: 8px 16px; }
+.preview-options button.selected { box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+.swatch { width: 40px; height: 40px; min-width: 40px; transition: transform .2s var(--ease), outline-color .2s var(--ease); }
+.preview-options .swatch { min-height: 40px; padding: 0; }
+.swatch:active { transform: scale(.9); }
+.swatch.selected { transform: scale(1.08); }
+.swatch.custom input { width: 56px; height: 56px; }
+
+/* Things arrive instead of popping in. */
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+.editor-card { animation: rise .5s var(--ease) both; }
+.intro h1, .intro p { animation: rise .6s var(--ease) both; }
+.intro p { animation-delay: .08s; }
+.preview-grid, .edit-frame, .model-picker, .swatches, .error-message, .processing-status { animation: fade .35s var(--ease) both; }
+.swatches { animation-name: rise; animation-duration: .3s; }
+.progress-track span { transition: width .4s var(--ease); }
+.status-pulse.active { animation-duration: 1.6s; }
+
+/* Reserved space, so changing messages don't push the page around. */
+.processing-status { min-height: 28px; }
+.progress-track { flex: none; }
+.model-picker .note { min-height: 20px; }
+.card-header { min-height: 96px; }
+.preview-meta { min-height: 18px; }
+.error-message, .note { overflow-wrap: anywhere; }
+
+@media (max-width: 700px) {
+  /* The main action stays under the thumb. */
+  .editor-actions { position: sticky; bottom: 0; z-index: 5; margin-inline: -20px; padding: 12px 20px calc(12px + env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--softer) 82%, transparent); -webkit-backdrop-filter: saturate(180%) blur(16px); backdrop-filter: saturate(180%) blur(16px); border-top: 1px solid var(--line); }
+  .editor-card { border-radius: 20px; }
+  .card-header { min-height: 84px; }
+  .preview-options { justify-content: flex-start; }
+  .swatches { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding: 4px 2px; }
+  .swatches::-webkit-scrollbar { display: none; }
+  .swatches > * { flex: none; }
+}
+@media (hover: none) { .nav-pill:hover, .button-quiet:hover, .theme-toggle:hover { background: inherit; } .button-primary:hover:not(:disabled) { opacity: 1; } }
+.model-picker > span { text-align: center; }
