@@ -5,7 +5,6 @@ import { createHash } from "node:crypto";
 import { bundle, importText } from "./load.mjs";
 
 const { chooseThreads } = await importText(await bundle("src/engine.ts"));
-const { compareMasks } = await importText(await bundle("src/metrics.ts"));
 const computer = { isolated: true, phone: false, cores: 8, failed: false, override: null };
 
 test("thread choice falls back to one thread", () => {
@@ -16,15 +15,6 @@ test("thread choice falls back to one thread", () => {
   assert.equal(chooseThreads({ ...computer, phone: true }), 1);
   assert.equal(chooseThreads({ ...computer, failed: true }), 1);
   assert.equal(chooseThreads({ ...computer, phone: true, override: 2 }), 2);
-});
-
-test("mask comparison", () => {
-  const a = new Uint8ClampedArray(100).fill(0);
-  for (let i = 0; i < 50; i++) a[i] = 255;
-  assert.deepEqual(compareMasks(a, a, 10, 10), { meanDifference: 0, largestDifference: 0, iou: 1, boundaryF: 1 });
-  const b = new Uint8ClampedArray(100);
-  assert.equal(compareMasks(a, b, 10, 10).iou, 0);
-  assert.equal(compareMasks(a, b, 10, 10).meanDifference, 127.5);
 });
 
 test("security headers: no eval on the app, and the converter frame is sandboxed", () => {

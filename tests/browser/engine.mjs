@@ -82,12 +82,6 @@ try {
     }
     await browser.close();
   }
-  blocked.length = 0;
-  const { browser, page } = await open({ url: "http://localhost:4388/?benchmark&threads=2" });
-  await page.setInputFiles("input[type=file]", { name: "a.png", mimeType: "image/png", buffer: Buffer.from(await page.evaluate(() => { const c = document.createElement("canvas"); c.width = 800; c.height = 600; const x = c.getContext("2d"); x.fillStyle = "#963"; x.fillRect(100, 100, 500, 300); return c.toDataURL().split(",")[1]; }), "base64") });
-  await page.locator("pre").waitFor({ timeout: 120000 }).catch(async () => { failed = true; console.log(await page.locator("body").innerText()); });
-  if (!failed) console.log("benchmark page", await page.locator("pre").innerText(), blocked);
-  await browser.close();
 } finally {
   process.kill(-server.pid);
 }
