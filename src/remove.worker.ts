@@ -21,10 +21,11 @@ const MAX_MODEL = "wonfy/BiRefNet-ONNX-webgpu";
 
 type Device = "webgpu" | "wasm";
 type Runtime = { tier: Tier; device: Device; model: any; processor: any };
-type WorkerInput =
+type WorkerInput = { threads?: number } & (
   | { preload?: false; file: File; tier: Tier; max: boolean; release?: boolean }
   // Loads a saved model before it is asked for. Silent: no messages, no downgrades.
-  | { preload: true; tier: Tier };
+  | { preload: true; tier: Tier; warmup?: boolean }
+);
 type WorkerOutput =
   | { type: "status"; message: string; progress?: number }
   | { type: "trying"; tier: Tier }
@@ -190,7 +191,20 @@ async function loadTimed(timings: Timings, loader: () => Promise<Runtime>) {
 // Filled by a preload and reported with the first run that uses that model.
 let preloaded: Timings | null = null;
 
-async function preload(tier: Tier) {
+// A GPU compiles its shaders on the first run. Doing that run on a blank picture
+// during the preload keeps the cost out of the first photo. It leaves no state in the model.
+async function warmUp({ device, processor, model }: Runtime) {
+  if (device !== "webgpu" || !processor) return;
+  const { pixel_values } = await processor(new RawImage(new Uint8ClampedArray(64 * 64 * 4), 64, 64, 4));
+  try {
+    const result: any = await model({ input_image: pixel_values });
+    for (const tensor of Object.values<any>(result)) tensor.dispose?.();
+  } finally {
+    pixel_values.dispose?.();
+  }
+}
+
+async function preload(tier: Tier, warmup: boolean) {
   if (maxRuntime || runtime?.tier === tier) return;
   quiet = true;
   try {
@@ -199,6 +213,7 @@ async function preload(tier: Tier) {
     const timings: Timings = {};
     runtime = await loadTimed(timings, () => load(tier));
     preloaded = timings;
+    if (warmup) await timed(timings, "warmUp", () => warmUp(runtime!));
   } catch (error) {
     // The real run loads again and handles the failure.
     console.warn("Preload failed.", error);
@@ -261,7 +276,7 @@ async function run({ file, max, release, tier: wanted }: Extract<WorkerInput, { 
           runtime = await loadTimed(timings, () => load(tier));
           preloaded = null;
         } else {
-          if (preloaded) Object.assign(timings, { preloadFiles: preloaded.modelFiles, preloadStart: preloaded.modelStart });
+          if (preloaded) Object.assign(timings, { preloadFiles: preloaded.modelFiles, preloadStart: preloaded.modelStart, warmUp: preloaded.warmUp ?? 0 });
           preloaded = null;
           // A reused model can still crash the page, so it is flagged too.
           self.postMessage({ type: "trying", tier: runtime.tier } satisfies WorkerOutput);
@@ -308,7 +323,10 @@ async function run({ file, max, release, tier: wanted }: Extract<WorkerInput, { 
 let queue: Promise<void> = Promise.resolve();
 self.onmessage = (event: MessageEvent<WorkerInput>) => {
   const data = event.data;
-  queue = queue.then(() => (data.preload ? preload(data.tier) : run(data))).catch((error) => console.error(error));
+  // Read by the engine when it starts, so it only counts before the first model loads.
+  const wasm = (env as any).backends?.onnx?.wasm;
+  if (wasm) wasm.numThreads = data.threads ?? 1;
+  queue = queue.then(() => (data.preload ? preload(data.tier, data.warmup ?? true) : run(data))).catch((error) => console.error(error));
 };
 
 export {};

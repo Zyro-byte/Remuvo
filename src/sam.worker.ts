@@ -2,6 +2,8 @@ import { AutoProcessor, RawImage, SamModel, env } from "@huggingface/transformer
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
+// Isolation would otherwise switch on several threads here; this model is left as it was.
+if ((env as any).backends?.onnx?.wasm) (env as any).backends.onnx.wasm.numThreads = 1;
 env.useWasmCache = true;
 
 // Small Segment Anything model (Apache-2.0): given a tap, it outlines the object under it.

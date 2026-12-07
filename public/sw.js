@@ -1,5 +1,6 @@
 // Keeps the app itself available offline. The AI models have their own cache.
-const CACHE = "remuvo-shell-v1";
+// Bump when response headers change: saved files keep the headers they arrived with.
+const CACHE = "remuvo-shell-v2";
 const LIMIT = 60;
 
 const isShell = (url) =>
@@ -15,7 +16,10 @@ async function save(request, response) {
 }
 
 self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener("activate", (event) => event.waitUntil((async () => {
+  for (const name of await caches.keys()) if (name.startsWith("remuvo-shell-") && name !== CACHE) await caches.delete(name);
+  await self.clients.claim();
+})()));
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
@@ -25,9 +29,11 @@ self.addEventListener("fetch", (event) => {
     event.waitUntil(save(request, response.clone()).catch(() => {}));
     return response;
   };
-  if (url.pathname === "/") {
-    // Newest page when online, the saved one when not.
-    event.respondWith(fetch(request).then(keep).catch(async () => (await caches.match("/")) ?? Response.error()));
+  if (url.pathname === "/" || request.destination === "worker") {
+    // Newest when online, the saved one when not. A worker's security rules come from
+    // its own response headers, so a stale copy must not win over the server.
+    const key = url.pathname === "/" ? "/" : request;
+    event.respondWith(fetch(request).then(keep).catch(async () => (await caches.match(key)) ?? Response.error()));
   } else {
     event.respondWith(caches.match(request).then((saved) => saved ?? fetch(request).then(keep)));
   }

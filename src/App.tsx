@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { exportKind, releaseSnapCache, type ExportKind } from "./cutout";
 import { exportOffThread } from "./exportInWorker";
+import { engineThreads, keepModelRequested, turnThreadsOff } from "./engine";
 import { record, timed, type Timings } from "./timing";
 import Editor, { DEFAULT_EDITS, type Edits } from "./Editor";
 import type { Tier } from "./remove.worker";
@@ -185,6 +186,8 @@ export default function App() {
         }
       } else if (message.type === "error") {
         setRunning(RUNNING_KEY, null);
+        // The engine cannot change its thread count once started; the new worker uses one.
+        if (engineThreads(isPhone()) > 1 && !/download|memory/i.test(message.message)) turnThreadsOff();
         // A fresh worker releases the memory held by the failed run.
         restartWorker();
         fail(message.message, "Processing stopped");
@@ -206,6 +209,7 @@ export default function App() {
     worker.onerror = (event) => {
       event.preventDefault();
       setRunning(RUNNING_KEY, null);
+      if (engineThreads(isPhone()) > 1) turnThreadsOff();
       restartWorker();
       fail("The AI engine stopped unexpectedly. Please try again, or use a smaller image.", "Processing stopped");
     };
@@ -297,6 +301,8 @@ export default function App() {
     const leaving = () => { for (const key of [RUNNING_KEY, BENCH_KEY, SAM_KEY]) writeNumber(key, null); };
     window.addEventListener("pagehide", leaving);
     const visibility = () => {
+      // A hidden phone tab holding a model is the first one iOS discards.
+      if (document.hidden && isPhone() && keepModelRequested() && !running.has(RUNNING_KEY)) releaseWorker();
       for (const key of [RUNNING_KEY, BENCH_KEY, SAM_KEY]) writeNumber(key, document.hidden ? null : running.get(key) ?? null);
     };
     document.addEventListener("visibilitychange", visibility);
@@ -359,7 +365,7 @@ export default function App() {
       setProgress(100);
       setBusy(false);
       // A phone gets all the model's memory back; the saved model loads again next time.
-      if (isPhone()) releaseWorker();
+      if (isPhone() && !keepModelRequested()) releaseWorker();
     } catch (cause) {
       if (job !== jobRef.current) return;
       setRunning(RUNNING_KEY, null);
@@ -423,7 +429,7 @@ export default function App() {
     if (isPhone() || !file || busy || cutout || chosen === 3 || !saved[chosen] || chosen === avoid) return;
     if (!memory || memory.megabytes < LEVELS[chosen].needMB * 1.5) return;
     freshRef.current = false;
-    workerRef.current?.postMessage({ preload: true, tier: LEVELS[chosen].tier });
+    workerRef.current?.postMessage({ preload: true, tier: LEVELS[chosen].tier, threads: engineThreads(false) });
   }, [file, chosen, saved, memory, busy, cutout, avoid]);
 
   async function processImage() {
@@ -448,7 +454,7 @@ export default function App() {
       requestedRef.current = level;
       // With little memory, the model is unloaded after each photo so the page keeps what it needs.
       freshRef.current = false;
-      workerRef.current.postMessage({ file, tier: LEVELS[level].tier, max: LEVELS[level].max, release: free.megabytes < LEVELS[level].needMB * 1.5 });
+      workerRef.current.postMessage({ file, tier: LEVELS[level].tier, max: LEVELS[level].max, release: free.megabytes < LEVELS[level].needMB * 1.5 && !(isPhone() && keepModelRequested()), threads: engineThreads(isPhone()) });
       setStatus(`Starting the AI model… about ${estimateSeconds(level, free.megabytes)} s${isPhone() ? ". Keep this tab open and in front." : ""}`);
     } catch (cause) {
       if (job !== jobRef.current) return;
@@ -487,6 +493,8 @@ export default function App() {
     if (!cutout) throw new Error("Nothing to save yet.");
     const wanted = forcePng ? exportKind("png", bgColor) : exportKind(uploadFormat, bgColor);
     const { original, mask } = cutout;
+    // A phone keeping its model (trial switch) still frees it before the memory-heavy export.
+    if (isPhone()) releaseWorker();
     const build = async (kind: ExportKind) => {
       const timings: Timings = {};
       const blob = await timed(timings, "export", () => exportOffThread(isPhone(), original, mask, edits, edits.strokes, kind, bgColor));

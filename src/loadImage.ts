@@ -14,6 +14,8 @@ async function convertHeic(file: File): Promise<File> {
   if (!holder.heic2any) {
     await new Promise<void>((resolve, reject) => {
       const script = document.createElement("script");
+      // Needed under cross-origin isolation.
+      script.crossOrigin = "anonymous";
       script.src = HEIC_LIBRARY;
       script.onload = () => resolve();
       script.onerror = () => reject(new Error("The HEIC converter couldn't be downloaded. Check your connection, or save the photo as JPG."));
