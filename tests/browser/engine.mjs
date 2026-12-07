@@ -2,6 +2,7 @@
 // and small stand-in models served in place of Hugging Face and the CDN.
 // Needs Playwright with Chromium and Python with onnx. Run `npm run build` first.
 import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,6 +35,8 @@ async function open({ url = "http://localhost:4388/", userAgent, args = [], serv
     return route.fulfill({ status: 200, headers: { ...cors, "content-type": file.endsWith(".wasm") ? "application/wasm" : "text/javascript" }, body: readFileSync(file) });
   });
   const page = await context.newPage();
+  page.on("worker", (worker) => worker.on("console", (m) => { if (/fail|error|refused/i.test(m.text())) blocked.push(m.text().slice(0, 400)); }));
+  if (process.env.DEBUG) context.on("request", (r) => console.log("  request", r.url().slice(0, 150)));
   page.on("console", (m) => { if (/Content Security Policy|Refused|Cross-Origin|failed/i.test(m.text())) blocked.push(m.text().slice(0, 300)); });
   page.on("pageerror", (e) => blocked.push(e.message));
   await page.goto(url);
@@ -49,13 +52,15 @@ async function remove(page) {
     return c.toDataURL("image/jpeg").split(",")[1];
   });
   await page.setInputFiles("input[type=file]", { name: "a.jpg", mimeType: "image/jpeg", buffer: Buffer.from(jpg, "base64") });
+  await page.getByText(/^Medium/).first().click();
   await page.getByRole("button", { name: /remove background/i }).click();
-  await page.locator('[aria-label="Edge options"]').waitFor({ timeout: 90000 });
+  await page.locator('[aria-label="Edge options"]').waitFor({ timeout: 40000 });
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: /download/i }).click()]);
-  const size = readFileSync(await download.path()).length;
+  const png = readFileSync(await download.path());
+  const size = png.length, hash = createHash("sha256").update(png).digest("hex").slice(0, 12);
   await page.waitForTimeout(300);
   const log = await page.evaluate(() => JSON.parse(localStorage.getItem("remuvo_timings") || "[]"));
-  return { size, run: log.filter((e) => e.stage === "remove").at(-1), isolated: await page.evaluate(() => crossOriginIsolated) };
+  return { size, hash, run: log.filter((e) => e.stage === "remove").at(-1), isolated: await page.evaluate(() => crossOriginIsolated) };
 }
 
 let failed = false;
@@ -65,18 +70,24 @@ try {
     ["desktop, forced 2 threads", { url: "http://localhost:4388/?threads=2" }],
     ["phone user agent", { userAgent: "Mozilla/5.0 (iPhone) Mobile" }],
     ["phone, keepModel trial", { userAgent: "Mozilla/5.0 (iPhone) Mobile", url: "http://localhost:4388/?keepModel=1" }]
-  ]) {
+  ].filter(([name]) => !process.env.ONLY || name === process.env.ONLY)) {
     blocked.length = 0;
     const { browser, page } = await open(options);
     try {
       const first = await remove(page), second = await remove(page);
-      console.log(name, JSON.stringify({ isolated: first.isolated, device: first.run.device, level: first.run.level, runs: [first.run.run, second.run.run], inference: [first.run.inference, second.run.inference], bytes: first.size, blocked }));
+      console.log(name, JSON.stringify({ isolated: first.isolated, device: first.run.device, level: first.run.level, runs: [first.run.run, second.run.run], inference: [first.run.inference, second.run.inference], output: [first.hash, second.hash], blocked }));
     } catch (error) {
       failed = true;
       console.log(name, "FAILED", error.message.split("\n")[0], await page.locator("body").innerText().then((t) => t.slice(0, 400)), blocked);
     }
     await browser.close();
   }
+  blocked.length = 0;
+  const { browser, page } = await open({ url: "http://localhost:4388/?benchmark&threads=2" });
+  await page.setInputFiles("input[type=file]", { name: "a.png", mimeType: "image/png", buffer: Buffer.from(await page.evaluate(() => { const c = document.createElement("canvas"); c.width = 800; c.height = 600; const x = c.getContext("2d"); x.fillStyle = "#963"; x.fillRect(100, 100, 500, 300); return c.toDataURL().split(",")[1]; }), "base64") });
+  await page.locator("pre").waitFor({ timeout: 120000 }).catch(async () => { failed = true; console.log(await page.locator("body").innerText()); });
+  if (!failed) console.log("benchmark page", await page.locator("pre").innerText(), blocked);
+  await browser.close();
 } finally {
   process.kill(-server.pid);
 }

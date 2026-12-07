@@ -1,7 +1,11 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles.css";
+
+// Loaded only when asked for.
+const Benchmark = lazy(() => import("./Benchmark"));
+const benchmarking = new URLSearchParams(location.search).has("benchmark");
 
 // Offline support, only in real builds so development always loads fresh files.
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
@@ -21,6 +25,6 @@ if (import.meta.env.PROD && "serviceWorker" in navigator) {
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    {benchmarking ? <Suspense fallback={null}><Benchmark /></Suspense> : <App />}
   </React.StrictMode>
 );

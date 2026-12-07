@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>HEIC converter</title>
+    <script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js" crossorigin="anonymous"></script>
+    <script>
+      // Converts one HEIC photo for the page that framed this. The converter needs eval, so it
+      // runs here, sandboxed: no access to the app, its storage or the network.
+      addEventListener("message", async (event) => {
+        if (event.source !== parent) return;
+        try {
+          const result = await heic2any({ blob: event.data, toType: "image/jpeg", quality: 0.92 });
+          parent.postMessage({ blob: Array.isArray(result) ? result[0] : result }, "*");
+        } catch {
+          parent.postMessage({ error: "convert" }, "*");
+        }
+      });
+      parent.postMessage({ ready: typeof heic2any === "function" }, "*");
+    </script>
+  </head>
+  <body></body>
+</html>

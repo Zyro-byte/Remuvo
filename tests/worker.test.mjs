@@ -5,7 +5,7 @@ import { bundle, importText } from "./load.mjs";
 
 const stub = `
   export const env = {};
-  export const calls = globalThis.__calls = { loads: 0, disposed: 0, fail: false };
+  export const calls = globalThis.__calls = { loads: 0, disposed: 0, fail: false, inferences: 0 };
   export class RawImage {
     constructor(data, width, height, channels) { Object.assign(this, { data, width, height, channels }); }
     static fromTensor() { return { toBlob: async () => "mask" }; }
@@ -16,7 +16,7 @@ const stub = `
     await new Promise((r) => setTimeout(r, 20));
     if (calls.fail) { calls.fail = false; throw new Error("boom"); }
     calls.loads++;
-    const model = async () => ({ logits: [tensor] });
+    const model = async () => { calls.inferences++; return { logits: [tensor] }; };
     model.dispose = async () => { calls.disposed++; };
     return model;
   } };
@@ -71,4 +71,20 @@ test("a failed preload is silent and the run loads again", async () => {
   assert.equal(done.type, "done");
   assert.equal(done.cold, true);
   assert.ok(!messages.some((m) => m.type === "error" || m.type === "max-failed"));
+});
+
+test("on a GPU, a preload also does one throwaway run; on the CPU it does not", async () => {
+  const release = () => new Promise((resolve) => { finished = resolve; send({ file: {}, tier: 1, max: false, release: true }); });
+  await release();
+  let before = globalThis.__calls.inferences;
+  send({ preload: true, tier: 1 });
+  await release();
+  assert.equal(globalThis.__calls.inferences - before, 1);
+  self.navigator.gpu = { requestAdapter: async () => ({ features: new Set(["shader-f16"]) }) };
+  before = globalThis.__calls.inferences;
+  send({ preload: true, tier: 1 });
+  const done = await run(1);
+  assert.equal(globalThis.__calls.inferences - before, 2);
+  assert.ok("warmUp" in done.timings);
+  delete self.navigator.gpu;
 });

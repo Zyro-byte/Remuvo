@@ -317,3 +317,11 @@ Remuvo uses open-source AI models and tooling from the wider machine-learning an
 <div align="center">
   <sub>Made with care as an open-source project.</sub>
 </div>
+
+## Speed settings and measuring
+
+- On a computer the CPU engine uses up to 4 threads when the page is cross-origin isolated. Phones use 1. `?threads=N` overrides this.
+- `?keepModel=1` keeps the model loaded between photos on a phone (a trial setting).
+- `/?benchmark` times the real models on the device you open it on, compares the masks of the old and new settings, and gives a report you can copy.
+- Security headers live in `vercel.json`. If you edit the inline script in `public/heic/frame.html`, update its hash there (`npm test` checks it).
+- Browser tests (need Playwright): `node tests/browser/engine.mjs`, `node tests/browser/quality.mjs`.

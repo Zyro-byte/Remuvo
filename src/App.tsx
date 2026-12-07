@@ -493,8 +493,8 @@ export default function App() {
     if (!cutout) throw new Error("Nothing to save yet.");
     const wanted = forcePng ? exportKind("png", bgColor) : exportKind(uploadFormat, bgColor);
     const { original, mask } = cutout;
-    // A phone keeping its model (trial switch) still frees it before the memory-heavy export.
-    if (isPhone()) releaseWorker();
+    // With the keep-model trial, a phone still frees the model before exporting a very large photo.
+    if (isPhone() && !(keepModelRequested() && original.width * original.height <= 13_000_000)) releaseWorker();
     const build = async (kind: ExportKind) => {
       const timings: Timings = {};
       const blob = await timed(timings, "export", () => exportOffThread(isPhone(), original, mask, edits, edits.strokes, kind, bgColor));

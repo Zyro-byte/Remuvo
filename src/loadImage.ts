@@ -6,30 +6,38 @@ const SVG_TARGET_SIDE = 2048;
 export const ACCEPT = "image/*,.jfif,.avif,.heic,.heif,.tif,.tiff,.svg,.ico";
 
 const HEIC = /\.(heic|heif)$/i;
-const HEIC_LIBRARY = "https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js";
 
-// Chrome and Firefox can't open HEIC photos. Only the converter's code is downloaded; the photo stays on this device.
+// Chrome and Firefox can't open HEIC photos. Only the converter's code is downloaded; the photo
+// stays on this device. It runs in a sandboxed frame (public/heic/frame.html).
+function convertInFrame(file: File) {
+  const frame = document.createElement("iframe");
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.hidden = true;
+  frame.src = "/heic/frame.html";
+  let listener: (event: MessageEvent) => void = () => {};
+  let timer = 0;
+  return new Promise<Blob>((resolve, reject) => {
+    const unavailable = () => reject(new Error("The HEIC converter couldn't be downloaded. Check your connection, or save the photo as JPG."));
+    timer = window.setTimeout(unavailable, 90_000);
+    listener = (event) => {
+      if (event.source !== frame.contentWindow) return;
+      if (event.data.ready === true) frame.contentWindow!.postMessage(file, "*");
+      else if (event.data.ready === false) unavailable();
+      else if (event.data.blob) resolve(event.data.blob);
+      else reject(new Error("This HEIC photo couldn't be converted. Save it as JPG and try again."));
+    };
+    window.addEventListener("message", listener);
+    document.body.appendChild(frame);
+  }).finally(() => {
+    clearTimeout(timer);
+    window.removeEventListener("message", listener);
+    frame.remove();
+  });
+}
+
 async function convertHeic(file: File): Promise<File> {
-  const holder = window as unknown as { heic2any?: (options: { blob: Blob; toType: string; quality: number }) => Promise<Blob | Blob[]> };
-  if (!holder.heic2any) {
-    await new Promise<void>((resolve, reject) => {
-      const script = document.createElement("script");
-      // Needed under cross-origin isolation.
-      script.crossOrigin = "anonymous";
-      script.src = HEIC_LIBRARY;
-      script.onload = () => resolve();
-      script.onerror = () => reject(new Error("The HEIC converter couldn't be downloaded. Check your connection, or save the photo as JPG."));
-      document.head.appendChild(script);
-    });
-  }
-  if (!holder.heic2any) throw new Error("The HEIC converter couldn't start. Save the photo as JPG and try again.");
-  try {
-    const result = await holder.heic2any({ blob: file, toType: "image/jpeg", quality: 0.92 });
-    const blob = Array.isArray(result) ? result[0] : result;
-    return new File([blob], file.name.replace(HEIC, ".jpg"), { type: "image/jpeg" });
-  } catch {
-    throw new Error("This HEIC photo couldn't be converted. Save it as JPG and try again.");
-  }
+  const blob = await convertInFrame(file);
+  return new File([blob], file.name.replace(HEIC, ".jpg"), { type: "image/jpeg" });
 }
 
 export async function loadImage(picked: File, maxPixels: number): Promise<File> {
