@@ -1,4 +1,5 @@
 import { AutoModel, AutoProcessor, RawImage, env, pipeline } from "@huggingface/transformers";
+import { timed, type Timings } from "./timing";
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
@@ -20,20 +21,29 @@ const MAX_MODEL = "wonfy/BiRefNet-ONNX-webgpu";
 
 type Device = "webgpu" | "wasm";
 type Runtime = { tier: Tier; device: Device; model: any; processor: any };
-type WorkerInput = { file: File; tier: Tier; max: boolean; release?: boolean };
+type WorkerInput =
+  | { preload?: false; file: File; tier: Tier; max: boolean; release?: boolean }
+  // Loads a saved model before it is asked for. Silent: no messages, no downgrades.
+  | { preload: true; tier: Tier };
 type WorkerOutput =
   | { type: "status"; message: string; progress?: number }
   | { type: "trying"; tier: Tier }
   | { type: "trying-max" }
   | { type: "max-failed"; network: boolean }
-  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean; remember: boolean }
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean; remember: boolean; cold: boolean; timings: Timings }
   | { type: "error"; message: string };
 
 let runtime: Runtime | null = null;
 // Set when the medium model fails on the GPU, so it gets one more try on the CPU.
 let gpuBroken = false;
 
+// True while preloading, so the page is not told about a run that has not started.
+let quiet = false;
+// When the last file of a loading model arrived: splits download (or cache read) from start-up.
+let filesReady = 0;
+
 function report(message: string, progress?: number) {
+  if (quiet) return;
   self.postMessage({ type: "status", message, progress } satisfies WorkerOutput);
 }
 
@@ -52,6 +62,7 @@ async function isSaved(id: string) {
 function progress_callback(event: { status?: string; progress?: number }) {
   // Only the aggregate event drives the bar; per-file events would make it jump backwards.
   if (event.status === "progress_total" && typeof event.progress === "number") {
+    if (event.progress >= 100 && !filesReady) filesReady = performance.now();
     report(saved ? "Loading the saved AI model…" : "Downloading AI models…", event.progress);
   }
 }
@@ -77,7 +88,7 @@ async function load(tier: Tier): Promise<Runtime> {
   const device: Device = gpu ? "webgpu" : "wasm";
   // Trade a little speed for a lower memory peak on the CPU.
   const session_options = device === "wasm" ? { enableCpuMemArena: false, enableMemPattern: false } : undefined;
-  self.postMessage({ type: "trying", tier } satisfies WorkerOutput);
+  if (!quiet) self.postMessage({ type: "trying", tier } satisfies WorkerOutput);
 
   if (tier === 2) {
     const model = await (pipeline as any)("background-removal", id, { revision, device, dtype: "q8", session_options, progress_callback });
@@ -109,23 +120,24 @@ async function loadMax(): Promise<Runtime> {
   return { tier: 0, device: "webgpu", model, processor };
 }
 
-async function predictMask({ tier, model, processor }: Runtime, image: RawImage): Promise<Blob> {
+async function predictMask({ tier, model, processor }: Runtime, image: RawImage, timings: Timings): Promise<Blob> {
   if (tier === 2) {
-    const result = await model(image);
+    // The pipeline does its own preprocessing, so it is counted as inference.
+    const result: any = await timed(timings, "inference", () => model(image));
     const cutout = Array.isArray(result) ? result[0] : result;
     const alpha = new Uint8ClampedArray(cutout.width * cutout.height);
     for (let i = 0; i < alpha.length; i++) alpha[i] = cutout.data[i * cutout.channels + cutout.channels - 1];
-    return (await new RawImage(alpha, cutout.width, cutout.height, 1).toBlob()) as Blob;
+    return (await timed(timings, "maskEncode", () => new RawImage(alpha, cutout.width, cutout.height, 1).toBlob())) as Blob;
   }
-  const { pixel_values } = await processor(image);
+  const { pixel_values } = await timed<any>(timings, "preprocess", () => processor(image));
   let output: any;
   try {
-    const result = await model({ input_image: pixel_values });
+    const result: any = await timed(timings, "inference", () => model({ input_image: pixel_values }));
     // The two exports name their output differently.
     output = result.output_image ?? result.logits;
     // Kept at model resolution: the page scales it once while compositing.
     const mask = RawImage.fromTensor(output[0].sigmoid().mul(255).to("uint8"));
-    return (await mask.toBlob()) as Blob;
+    return (await timed(timings, "maskEncode", () => mask.toBlob())) as Blob;
   } finally {
     pixel_values.dispose?.();
     output?.dispose?.();
@@ -133,8 +145,9 @@ async function predictMask({ tier, model, processor }: Runtime, image: RawImage)
 }
 
 // Both model sizes are at most 1024px, so a full-size copy only wastes memory.
-async function readImage(file: File) {
-  const bitmap = await createImageBitmap(file);
+async function readImage(file: File, timings: Timings) {
+  const bitmap = await timed(timings, "decode", () => createImageBitmap(file));
+  const start = performance.now();
   const { width, height } = bitmap;
   const scale = Math.min(1, MAX_INPUT_SIDE / Math.max(width, height));
   const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
@@ -148,7 +161,10 @@ async function readImage(file: File) {
   } finally {
     bitmap.close();
   }
-  const image = await RawImage.fromBlob(await canvas.convertToBlob());
+  // Read straight from the canvas: no PNG round trip.
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+  const image = new RawImage(pixels.data, canvas.width, canvas.height, 4);
+  timings.resize = Math.round(performance.now() - start);
   return { image, width, height };
 }
 
@@ -159,8 +175,41 @@ const FILE_ERROR = /could not locate file|unauthorized|forbidden/i;
 // Kept between photos, so the model is not loaded again each time.
 let maxRuntime: Runtime | null = null;
 
-self.onmessage = async (event: MessageEvent<WorkerInput>) => {
-  const { file, max, release } = event.data;
+// Times a model load, split where the last file arrived.
+async function loadTimed(timings: Timings, loader: () => Promise<Runtime>) {
+  filesReady = 0;
+  const start = performance.now();
+  const loaded = await loader();
+  const end = performance.now();
+  const split = filesReady || start;
+  timings.modelFiles = Math.round(split - start);
+  timings.modelStart = Math.round(end - split);
+  return loaded;
+}
+
+// Filled by a preload and reported with the first run that uses that model.
+let preloaded: Timings | null = null;
+
+async function preload(tier: Tier) {
+  if (maxRuntime || runtime?.tier === tier) return;
+  quiet = true;
+  try {
+    await runtime?.model.dispose?.().catch(() => {});
+    runtime = null;
+    const timings: Timings = {};
+    runtime = await loadTimed(timings, () => load(tier));
+    preloaded = timings;
+  } catch (error) {
+    // The real run loads again and handles the failure.
+    console.warn("Preload failed.", error);
+  } finally {
+    quiet = false;
+  }
+}
+
+async function run({ file, max, release, tier: wanted }: Extract<WorkerInput, { preload?: false }>) {
+  const timings: Timings = {};
+  let cold = false;
   // After the result is sent, an unloaded model gives its memory back to the page.
   const unload = async () => {
     if (!release) return;
@@ -171,7 +220,7 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
   };
   try {
     report("Preparing your image…");
-    const { image, width, height } = await readImage(file);
+    const { image, width, height } = await readImage(file, timings);
     if (max) {
       try {
         self.postMessage({ type: "trying-max" } satisfies WorkerOutput);
@@ -179,11 +228,12 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
           await runtime?.model.dispose?.().catch(() => {});
           runtime = null;
           report("Loading the max quality model…");
-          maxRuntime = await loadMax();
+          cold = true;
+          maxRuntime = await loadTimed(timings, loadMax);
         }
         report("Removing the background…");
-        const mask = await predictMask(maxRuntime, image);
-        self.postMessage({ type: "done", mask, width, height, device: "webgpu", tier: 0, max: true, remember: false } satisfies WorkerOutput);
+        const mask = await predictMask(maxRuntime, image, timings);
+        self.postMessage({ type: "done", mask, width, height, device: "webgpu", tier: 0, max: true, remember: false, cold, timings } satisfies WorkerOutput);
         await unload();
         return;
       } catch (error) {
@@ -199,7 +249,7 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
       maxRuntime = null;
     }
     let remember = true;
-    let tier = event.data.tier;
+    let tier = wanted;
     for (;;) {
       try {
         if (!runtime || runtime.tier !== tier) {
@@ -207,15 +257,19 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
           await runtime?.model.dispose?.().catch(() => {});
           runtime = null;
           report("Loading the AI model…");
-          runtime = await load(tier);
+          cold = true;
+          runtime = await loadTimed(timings, () => load(tier));
+          preloaded = null;
         } else {
+          if (preloaded) Object.assign(timings, { preloadFiles: preloaded.modelFiles, preloadStart: preloaded.modelStart });
+          preloaded = null;
           // A reused model can still crash the page, so it is flagged too.
           self.postMessage({ type: "trying", tier: runtime.tier } satisfies WorkerOutput);
         }
         tier = runtime.tier;
         report("Removing the background…");
-        const mask = await predictMask(runtime, image);
-        self.postMessage({ type: "done", mask, width, height, device: runtime.device, tier, max: false, remember } satisfies WorkerOutput);
+        const mask = await predictMask(runtime, image, timings);
+        self.postMessage({ type: "done", mask, width, height, device: runtime.device, tier, max: false, remember, cold, timings } satisfies WorkerOutput);
         await unload();
         return;
       } catch (error) {
@@ -248,6 +302,13 @@ self.onmessage = async (event: MessageEvent<WorkerInput>) => {
           : `Could not remove this background: ${message}`
     } satisfies WorkerOutput);
   }
+}
+
+// One job at a time, so a run that arrives during a preload waits for it instead of loading twice.
+let queue: Promise<void> = Promise.resolve();
+self.onmessage = (event: MessageEvent<WorkerInput>) => {
+  const data = event.data;
+  queue = queue.then(() => (data.preload ? preload(data.tier) : run(data))).catch((error) => console.error(error));
 };
 
 export {};

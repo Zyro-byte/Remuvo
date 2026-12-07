@@ -5,7 +5,9 @@ import { compose, drawBase, hasArea, type MaskOptions, type Stroke } from "./cut
 const PREVIEW_SIDE = 1400;
 
 export type Edits = MaskOptions & { strokes: Stroke[] };
-export const DEFAULT_EDITS: Edits = { strength: 50, solid: true, sharpen: true, strokes: [] };
+// By default the AI's soft mask is used as it is. The edge options are opt-in.
+export const DEFAULT_EDITS: Edits = { strength: 0, solid: false, sharpen: false, tidy: false, strokes: [] };
+const HARD_STRENGTH = 50;
 type Tool = "move" | "erase" | "restore" | "remove-area" | "fill-area" | "add-mask";
 const ZOOMS = [1, 2, 4];
 
@@ -156,7 +158,7 @@ export default function Editor({ original, mask, background, fill, photo, samOff
     onChange(next);
   }
 
-  const canRevert = edits.strokes.length > 0;
+  const canRevert = edits.strokes.length > 0 || edits.solid || edits.sharpen || edits.tidy;
 
   const scale = Math.min(1, PREVIEW_SIDE / Math.max(original.width, original.height));
   const width = Math.max(1, Math.round(original.width * scale));
@@ -209,7 +211,7 @@ export default function Editor({ original, mask, background, fill, photo, samOff
     baseRef.current = base;
     drawBase(base, original, mask, edits);
     redraw(edits.strokes);
-  }, [original, mask, edits.strength, edits.solid, edits.sharpen]);
+  }, [original, mask, edits.strength, edits.solid, edits.sharpen, edits.tidy]);
 
   useEffect(() => redraw(edits.strokes), [edits.strokes]);
 
@@ -332,6 +334,13 @@ export default function Editor({ original, mask, background, fill, photo, samOff
         <button type="button" disabled={!future.length} onClick={redo}>Redo</button>
         <button type="button" disabled={!canRevert} onClick={() => applyEdits(DEFAULT_EDITS)}>Revert</button>
         <button type="button" aria-pressed={split !== null} className={split !== null ? "selected" : ""} onClick={() => setSplit(split === null ? 50 : null)}>Compare</button>
+      </div>
+
+      <div className="preview-options" aria-label="Edge options">
+        <span>Edges</span>
+        <button type="button" aria-pressed={edits.solid} className={edits.solid ? "selected" : ""} onClick={() => applyEdits({ ...edits, solid: !edits.solid, strength: edits.solid ? 0 : HARD_STRENGTH })}>Hard</button>
+        <button type="button" aria-pressed={edits.sharpen} className={edits.sharpen ? "selected" : ""} onClick={() => applyEdits({ ...edits, sharpen: !edits.sharpen })}>Sharpen</button>
+        <button type="button" aria-pressed={edits.tidy} className={edits.tidy ? "selected" : ""} onClick={() => applyEdits({ ...edits, tidy: !edits.tidy })}>Clean up</button>
       </div>
 
       {hint && <p className="note" role="status">{hint}</p>}

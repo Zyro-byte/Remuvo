@@ -77,7 +77,7 @@ After processing an image, refine the result before exporting:
 - Paste an image from the clipboard.
 - Restore parts of the original image.
 - Undo, redo, and revert brush edits.
-- Automatic tidy-up: loose specks are removed and small holes inside the subject are filled.
+- The AI's soft edges are kept by default. Optional edge tools: Hard, Sharpen, and Clean up (removes loose specks and fills small holes).
 - Preview the cutout on transparent, light, or dark backgrounds.
 
 ### Export
@@ -182,6 +182,8 @@ To preview the generated build locally:
 ```bash
 npm run preview
 ```
+
+Run the tests with `npm test`. The old-versus-new browser comparison needs Playwright with Chromium: `node tests/browser/quality.mjs`.
 
 The build output is written to the `dist` directory.
 

@@ -158,20 +158,23 @@ export function tidyAlpha(data: Uint8ClampedArray, width: number, height: number
  */
 export function cleanEdgeColour(data: Uint8ClampedArray, width: number, height: number) {
   const ring = new Uint8Array(width * height); // 0: soft, 1: solid, 2+: filled in a pass, 255: clear
-  const soft: number[] = [];
+  let count = 0;
   for (let i = 0; i < ring.length; i++) {
     const a = data[i * 4 + 3];
     if (a >= 245) ring[i] = 1;
-    else if (a > 0) soft.push(i);
+    else if (a > 0) count++;
     else ring[i] = 255;
   }
-  if (!soft.length) return;
+  if (!count) return;
+  // Typed arrays of the exact size: far smaller than growing JavaScript arrays.
+  const soft = new Int32Array(count);
+  for (let i = 0, n = 0; i < ring.length; i++) if (ring[i] === 0) soft[n++] = i;
   const original = new Uint8ClampedArray(soft.length * 3);
   soft.forEach((i, n) => original.set(data.subarray(i * 4, i * 4 + 3), n * 3));
 
-  const filled: number[] = [];
+  const found = new Int32Array(count);
   for (let pass = 1; pass <= 3; pass++) {
-    const found: number[] = [];
+    let foundCount = 0;
     for (const i of soft) {
       if (ring[i] !== 0) continue;
       const x = i % width, y = (i - x) / width;
@@ -186,14 +189,12 @@ export function cleanEdgeColour(data: Uint8ClampedArray, width: number, height: 
           r += data[j * 4]; g += data[j * 4 + 1]; b += data[j * 4 + 2]; n++;
         }
       }
-      if (n) { data[i * 4] = r / n; data[i * 4 + 1] = g / n; data[i * 4 + 2] = b / n; found.push(i); }
+      if (n) { data[i * 4] = r / n; data[i * 4 + 1] = g / n; data[i * 4 + 2] = b / n; found[foundCount++] = i; }
     }
-    for (const i of found) { ring[i] = pass + 1; filled.push(i); }
+    for (let k = 0; k < foundCount; k++) ring[found[k]] = pass + 1;
   }
-  const index = new Map<number, number>();
-  soft.forEach((i, n) => index.set(i, n));
-  for (const i of soft) {
-    const n = index.get(i)!;
+  for (let n = 0; n < count; n++) {
+    const i = soft[n];
     if (ring[i] === 0) continue; // out of reach: keep the photo's own colour
     const a = data[i * 4 + 3] / 255;
     for (let c = 0; c < 3; c++) data[i * 4 + c] = original[n * 3 + c] * a + data[i * 4 + c] * (1 - a);

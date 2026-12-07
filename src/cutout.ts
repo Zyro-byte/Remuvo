@@ -3,7 +3,7 @@ import { cleanEdgeColour, snapToEdges, solidAlpha, tidyAlpha } from "./refine";
 // Edge snapping runs at this size to keep memory use low.
 const SNAP_SIDE = 1536;
 
-export type MaskOptions = { strength: number; solid: boolean; sharpen: boolean };
+export type MaskOptions = { strength: number; solid: boolean; sharpen: boolean; tidy: boolean };
 export type Point = { x: number; y: number };
 // "-area" modes act on the whole connected patch under one tapped point.
 export type Stroke = {
@@ -34,7 +34,10 @@ function context2d(canvas: HTMLCanvasElement) {
 }
 
 function sizedCanvas(width: number, height: number) {
-  const canvas = document.createElement("canvas");
+  // The export worker has no document. The two canvas types behave the same for everything used here.
+  const canvas = typeof document === "undefined"
+    ? (new OffscreenCanvas(width, height) as unknown as HTMLCanvasElement)
+    : document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   return canvas;
@@ -92,8 +95,9 @@ export function drawBase(target: HTMLCanvasElement, original: ImageBitmap, mask:
     // Multiply so pixels that were already transparent stay transparent.
     image.data[i + 3] = Math.round((image.data[i + 3] * table[alpha[i]]) / 255);
   }
-  // Always on: remove loose specks and fill small holes. Brush edits come after.
-  tidyAlpha(image.data, width, height);
+  // Optional: remove loose specks and fill small holes. It can also delete real detail,
+  // so it is off by default. Brush edits come after.
+  if (options.tidy) tidyAlpha(image.data, width, height);
   cleanEdgeColour(image.data, width, height);
   context.putImageData(image, 0, 0);
 }
@@ -296,7 +300,9 @@ export async function exportImage(original: ImageBitmap, mask: ImageBitmap, opti
 }
 
 async function toBlob(canvas: HTMLCanvasElement, kind: ExportKind) {
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, kind.mime, 0.95));
+  const blob = "convertToBlob" in canvas
+    ? await (canvas as unknown as OffscreenCanvas).convertToBlob({ type: kind.mime, quality: 0.95 })
+    : await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, kind.mime, 0.95));
   // A browser that can't write this format falls back to PNG; say so instead of mislabelling it.
   if (!blob) throw new Error("Export failed.");
   if (blob.type !== kind.mime) throw new Error(`This browser can't save ${kind.ext.toUpperCase()} files.`);

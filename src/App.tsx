@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { exportImage, exportKind, releaseSnapCache, type ExportKind } from "./cutout";
+import { exportKind, releaseSnapCache, type ExportKind } from "./cutout";
+import { exportOffThread } from "./exportInWorker";
+import { record, timed, type Timings } from "./timing";
 import Editor, { DEFAULT_EDITS, type Edits } from "./Editor";
 import type { Tier } from "./remove.worker";
 import { measureMemory, type Memory } from "./bench";
@@ -14,7 +16,7 @@ type WorkerMessage =
   | { type: "trying"; tier: Tier }
   | { type: "trying-max" }
   | { type: "max-failed"; network: boolean }
-  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean; remember: boolean };
+  | { type: "done"; mask: Blob; width: number; height: number; device: Device; tier: Tier; max: boolean; remember: boolean; cold: boolean; timings: Timings };
 
 // Keep full-resolution canvas work within a safer memory budget on each device.
 function maxPixelsForDevice(): number {
@@ -130,6 +132,7 @@ export default function App() {
   const benchAt = useRef(0);
   // True while the worker has not been given a photo yet, so there is nothing to release.
   const freshRef = useRef(true);
+  const startedAt = useRef(0);
   const [usedLevel, setUsedLevel] = useState<Level>(0);
   const [maxNote, setMaxNote] = useState("");
   const [samOff, setSamOff] = useState(() => readNumber(SAM_OFF_KEY) === 1);
@@ -334,13 +337,21 @@ export default function App() {
       return;
     }
     try {
-      const [original, mask] = await Promise.all([createImageBitmap(currentFile), createImageBitmap(message.mask)]);
+      const timings = { ...message.timings };
+      const [original, mask] = await timed(timings, "resultDecode", () => Promise.all([createImageBitmap(currentFile), createImageBitmap(message.mask)]));
       if (job !== jobRef.current) {
         original.close();
         mask.close();
         return;
       }
       setCutout({ original, mask });
+      // The next frame comes after the editor has drawn the cutout (refinement and compositing).
+      const shown = performance.now();
+      requestAnimationFrame(() => setTimeout(() => {
+        timings.preview = Math.round(performance.now() - shown);
+        timings.total = Math.round(performance.now() - startedAt.current);
+        record({ stage: "remove", run: message.cold ? "cold" : "warm", level: message.max ? 3 : levelOfTier(message.tier), device: message.device, width: message.width, height: message.height, ...timings });
+      }));
       setRunning(RUNNING_KEY, null);
       setUsedLevel(message.max ? 3 : levelOfTier(message.tier));
       setDevice(message.device);
@@ -406,6 +417,15 @@ export default function App() {
   const best = recommended(freeMB, avoid, deviceInfo);
   const chosen: Level = choice ?? best;
 
+  // On computers, load an already saved model as soon as a photo is chosen. Phones
+  // wait for the button, and so does a computer that is short of memory.
+  useEffect(() => {
+    if (isPhone() || !file || busy || cutout || chosen === 3 || !saved[chosen] || chosen === avoid) return;
+    if (!memory || memory.megabytes < LEVELS[chosen].needMB * 1.5) return;
+    freshRef.current = false;
+    workerRef.current?.postMessage({ preload: true, tier: LEVELS[chosen].tier });
+  }, [file, chosen, saved, memory, busy, cutout, avoid]);
+
   async function processImage() {
     if (!file || !workerRef.current || busy || !mayDiscard()) return;
     discardCutout();
@@ -414,16 +434,9 @@ export default function App() {
     setError("");
     setBusy(true);
     setProgress(0);
-    setStatus("Checking image dimensions…");
+    startedAt.current = performance.now();
     try {
-      const bitmap = await createImageBitmap(file);
-      const pixels = bitmap.width * bitmap.height;
-      bitmap.close();
-      if (job !== jobRef.current) return;
-      const maxPixels = maxPixelsForDevice();
-      if (pixels > maxPixels) {
-        throw new Error(`This image is too large for this device. Please use an image under ${Math.round(maxPixels / 1_000_000)} megapixels for reliable browser memory usage.`);
-      }
+      // The size was already checked when the file was chosen, so it is not decoded again here.
       // Free memory changes, so it is measured again right before the model loads.
       setStatus("Checking free memory…");
       const free = await checkMemory();
@@ -473,13 +486,20 @@ export default function App() {
   async function buildExport(forcePng = false): Promise<{ blob: Blob; kind: ExportKind }> {
     if (!cutout) throw new Error("Nothing to save yet.");
     const wanted = forcePng ? exportKind("png", bgColor) : exportKind(uploadFormat, bgColor);
+    const { original, mask } = cutout;
+    const build = async (kind: ExportKind) => {
+      const timings: Timings = {};
+      const blob = await timed(timings, "export", () => exportOffThread(isPhone(), original, mask, edits, edits.strokes, kind, bgColor));
+      record({ stage: "export", mime: kind.mime, width: original.width, height: original.height, ...timings });
+      return blob;
+    };
     try {
-      return { blob: await exportImage(cutout.original, cutout.mask, edits, edits.strokes, wanted, bgColor), kind: wanted };
+      return { blob: await build(wanted), kind: wanted };
     } catch (cause) {
       // This browser can't write that format: PNG always works.
       if (wanted.mime === "image/png") throw cause;
       const kind = exportKind("png", bgColor);
-      return { blob: await exportImage(cutout.original, cutout.mask, edits, edits.strokes, kind, bgColor), kind };
+      return { blob: await build(kind), kind };
     }
   }
 
