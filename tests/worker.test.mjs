@@ -5,14 +5,15 @@ import { bundle, importText } from "./load.mjs";
 
 const stub = `
   export const env = {};
-  export const calls = globalThis.__calls = { loads: 0, disposed: 0, fail: false, inferences: 0 };
+  export const calls = globalThis.__calls = { loads: 0, disposed: 0, fail: false, inferences: 0, asked: [] };
   export class RawImage {
     constructor(data, width, height, channels) { Object.assign(this, { data, width, height, channels }); }
     static fromTensor() { return { toBlob: async () => "mask" }; }
     toBlob() { return Promise.resolve("mask"); }
   }
   const tensor = { sigmoid: () => tensor, mul: () => tensor, to: () => tensor };
-  export const AutoModel = { from_pretrained: async () => {
+  export const AutoModel = { from_pretrained: async (id, options) => {
+    calls.asked.push([id, options.revision]);
     await new Promise((r) => setTimeout(r, 20));
     if (calls.fail) { calls.fail = false; throw new Error("boom"); }
     calls.loads++;
@@ -20,7 +21,7 @@ const stub = `
     model.dispose = async () => { calls.disposed++; };
     return model;
   } };
-  export const AutoProcessor = { from_pretrained: async () => async () => ({ pixel_values: {} }) };
+  export const AutoProcessor = { from_pretrained: async (id, options) => { calls.asked.push([id, options.revision]); return async () => ({ pixel_values: {} }); } };
   export const pipeline = async () => null;
 `;
 const code = await bundle("src/remove.worker.ts", {
@@ -86,5 +87,20 @@ test("on a GPU, a preload also does one throwaway run; on the CPU it does not", 
   const done = await run(1);
   assert.equal(globalThis.__calls.inferences - before, 2);
   assert.ok("warmUp" in done.timings);
+  delete self.navigator.gpu;
+});
+
+test("High and Extra high are asked for at their pinned commits", async () => {
+  self.navigator.gpu = { requestAdapter: async () => ({ features: new Set(["shader-f16"]) }) };
+  for (const max of [false, true]) {
+    globalThis.__calls.asked.length = 0;
+    await new Promise((resolve) => { finished = resolve; send({ file: {}, tier: 0, max, release: true }); });
+    const asked = globalThis.__calls.asked;
+    assert.equal(asked.length, 2);
+    for (const [id, revision] of asked) {
+      assert.equal(id, max ? "wonfy/BiRefNet-ONNX-webgpu" : "wonfy/BiRefNet_lite-ONNX-webgpu");
+      assert.match(revision, /^[0-9a-f]{40}$/);
+    }
+  }
   delete self.navigator.gpu;
 });

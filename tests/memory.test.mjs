@@ -5,6 +5,7 @@ import { bundle, importText } from "./load.mjs";
 const levels = await importText(await bundle("src/levels.ts"));
 // A data: module cannot resolve the worker address, so give it a base.
 const bench = await importText(await bundle("src/bench.ts", { define: { "import.meta.url": '"http://localhost/"' } }));
+const models = await importText(await bundle("src/models.ts"));
 const { LEVELS, memoryTargetMB, covers, recommended, warning, estimateSeconds } = levels;
 
 test("stopping early changes no decision about the chosen level", () => {
@@ -58,4 +59,11 @@ test("phones are estimated and take no memory", async () => {
   Object.defineProperty(globalThis, "navigator", { value: { userAgent: "iPhone Mobile" }, configurable: true });
   globalThis.Worker = class { constructor() { assert.fail("a phone must not run the check"); } };
   assert.equal((await bench.measureMemory(1300)).estimated, true);
+});
+
+test("a copy saved before pinning does not count as saved", () => {
+  const { id, revision } = models.HIGH_MODEL;
+  const url = (at) => `https://huggingface.co/${id}/resolve/${at}/onnx/model_fp16.onnx`;
+  assert.ok(models.isModelFile(url(revision), id));
+  assert.ok(!models.isModelFile(url("main"), id));
 });

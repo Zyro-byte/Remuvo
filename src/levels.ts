@@ -1,3 +1,5 @@
+import { EXTRA_MODEL, HIGH_MODEL, isModelFile } from "./models";
+
 // The four model levels the user can pick from, and the memory each one needs.
 export type Level = 0 | 1 | 2 | 3;
 
@@ -5,8 +7,8 @@ export const LEVELS = [
   // tier: which model the worker loads. needMB: free memory the model wants to run comfortably.
   { name: "Low", id: "onnx-community/ormbg-ONNX", tier: 2, max: false, needMB: 150, seconds: 8, download: "44 MB", gpu: false },
   { name: "Medium", id: "studioludens/birefnet-lite-512", tier: 1, max: false, needMB: 450, seconds: 20, download: "94 MB", gpu: false },
-  { name: "High", id: "wonfy/BiRefNet_lite-ONNX-webgpu", tier: 0, max: false, needMB: 650, seconds: 10, download: "123 MB", gpu: true },
-  { name: "Extra high", id: "wonfy/BiRefNet-ONNX-webgpu", tier: 0, max: true, needMB: 1500, seconds: 25, download: "520 MB", gpu: true }
+  { name: "High", id: HIGH_MODEL.id, tier: 0, max: false, needMB: 650, seconds: 10, download: "123 MB", gpu: true },
+  { name: "Extra high", id: EXTRA_MODEL.id, tier: 0, max: true, needMB: 1500, seconds: 25, download: "520 MB", gpu: true }
 ] as const;
 
 // What the page reported for a model that is running, as a level.
@@ -76,7 +78,7 @@ export function covers(memory: { megabytes: number; limited: boolean; estimated?
 export async function savedModels(): Promise<boolean[]> {
   try {
     const keys = (await (await caches.open("transformers-cache")).keys()).map(({ url }) => url);
-    return LEVELS.map(({ id }) => keys.some((url) => url.includes(`${id}/`) && url.endsWith(".onnx")));
+    return LEVELS.map(({ id }) => keys.some((url) => isModelFile(url, id)));
   } catch {
     return LEVELS.map(() => false);
   }

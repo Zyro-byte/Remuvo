@@ -1,5 +1,6 @@
 import { AutoModel, AutoProcessor, RawImage, env, pipeline } from "@huggingface/transformers";
 import { timed, type Timings } from "./timing";
+import { EXTRA_MODEL, HIGH_MODEL, dropUnpinned, isModelFile } from "./models";
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
@@ -9,7 +10,7 @@ env.useWasmCache = true;
 // 0: BiRefNet Lite 1024 (GPU only)  1: BiRefNet Lite 512  2: ormbg (smallest)
 export type Tier = 0 | 1 | 2;
 const MODELS = [
-  { id: "wonfy/BiRefNet_lite-ONNX-webgpu", revision: "main" },
+  HIGH_MODEL,
   // Third-party MIT export, pinned so it cannot change under us.
   { id: "studioludens/birefnet-lite-512", revision: "4a3c40c36c94093cc1e724d9ea428b8fa4b57dc7" },
   // Pinned so a later upload to the model page cannot change what people get.
@@ -17,7 +18,6 @@ const MODELS = [
 ] as const;
 const MAX_INPUT_SIDE = 1536;
 // Optional full BiRefNet for computers with a capable GPU (MIT, about 520 MB).
-const MAX_MODEL = "wonfy/BiRefNet-ONNX-webgpu";
 
 type Device = "webgpu" | "wasm";
 type Runtime = { tier: Tier; device: Device; model: any; processor: any };
@@ -54,7 +54,7 @@ let saved = false;
 async function isSaved(id: string) {
   try {
     const keys = await (await caches.open("transformers-cache")).keys();
-    return keys.some(({ url }) => url.includes(`${id}/`) && url.endsWith(".onnx"));
+    return keys.some(({ url }) => isModelFile(url, id));
   } catch {
     return false;
   }
@@ -86,6 +86,7 @@ async function load(tier: Tier): Promise<Runtime> {
   saved = await isSaved(id);
   const gpu = tier < 2 && !gpuBroken && (await canUseWebGpu());
   if (tier === 0 && !gpu) throw new Error("This model needs a GPU.");
+  if (tier === 0) await dropUnpinned(id);
   const device: Device = gpu ? "webgpu" : "wasm";
   // Trade a little speed for a lower memory peak on the CPU.
   const session_options = device === "wasm" ? { enableCpuMemArena: false, enableMemPattern: false } : undefined;
@@ -112,10 +113,12 @@ async function load(tier: Tier): Promise<Runtime> {
 
 async function loadMax(): Promise<Runtime> {
   if (!(await canUseWebGpu())) throw new Error("This model needs a GPU.");
-  saved = await isSaved(MAX_MODEL);
+  const { id, revision } = EXTRA_MODEL;
+  saved = await isSaved(id);
+  await dropUnpinned(id);
   const [model, processor] = await Promise.all([
-    AutoModel.from_pretrained(MAX_MODEL, { device: "webgpu", dtype: "fp32", model_file_name: "model_fp16", progress_callback } as any),
-    AutoProcessor.from_pretrained(MAX_MODEL, { progress_callback } as any)
+    AutoModel.from_pretrained(id, { revision, device: "webgpu", dtype: "fp32", model_file_name: "model_fp16", progress_callback } as any),
+    AutoProcessor.from_pretrained(id, { revision, progress_callback } as any)
   ]);
   // Same inputs and outputs as tier 0.
   return { tier: 0, device: "webgpu", model, processor };
