@@ -56,6 +56,22 @@ export function estimateSeconds(level: Level, freeMB: number): number {
   return Math.round(info.seconds * slowdown);
 }
 
+/**
+ * How much the memory check needs to try for. Every decision about a level (warning,
+ * time estimate, keeping or unloading the model) is settled at twice what it needs, and
+ * the recommendation at what High needs, so taking more would not change any answer.
+ * With no level yet, this covers Low to High.
+ */
+export function memoryTargetMB(level: Level = 2): number {
+  return Math.max(LEVELS[level].needMB * 2, LEVELS[2].needMB);
+}
+
+/** Whether a measurement answers for this target, or a bigger check is needed. */
+export function covers(memory: { megabytes: number; limited: boolean; estimated?: boolean }, targetMB: number): boolean {
+  // Not limited: the real ceiling was found (or the check failed, which counts as none free).
+  return !memory.limited || !!memory.estimated || memory.megabytes >= targetMB;
+}
+
 /** Which models are already saved in this browser's cache. */
 export async function savedModels(): Promise<boolean[]> {
   try {

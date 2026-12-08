@@ -5,8 +5,8 @@ import { engineThreads, keepModelRequested, turnThreadsOff } from "./engine";
 import { record, timed, type Timings } from "./timing";
 import Editor, { DEFAULT_EDITS, type Edits } from "./Editor";
 import type { Tier } from "./remove.worker";
-import { measureMemory, type Memory } from "./bench";
-import { LEVELS, estimateSeconds, levelOfTier, recommended, savedModels, warning, whyNot, type Level } from "./levels";
+import { benchLimitMB, measureMemory, type Memory } from "./bench";
+import { LEVELS, covers, memoryTargetMB, estimateSeconds, levelOfTier, recommended, savedModels, warning, whyNot, type Level } from "./levels";
 import { ACCEPT, loadImage } from "./loadImage";
 const appIcon = new URL("./assets/remuvo-app-icon.png", import.meta.url).href;
 
@@ -130,7 +130,7 @@ export default function App() {
   const [choice, setChoice] = useState<Level | null>(null);
   const requestedRef = useRef<Level>(0);
   const benchRef = useRef<Promise<Memory> | null>(null);
-  const benchAt = useRef(0);
+  const lastBench = useRef<{ result: Memory; at: number } | null>(null);
   // True while the worker has not been given a photo yet, so there is nothing to release.
   const freshRef = useRef(true);
   const startedAt = useRef(0);
@@ -401,20 +401,25 @@ export default function App() {
   }
 
   // Takes memory in small steps to see how much is free, with a crash flag around it.
-  async function checkMemory(): Promise<Memory> {
+  // It stops once the level in question has enough, so most checks are short.
+  async function checkMemory(level?: Level): Promise<Memory> {
+    const target = Math.min(memoryTargetMB(level), benchLimitMB());
     // One check at a time: two together would take twice the memory.
-    // A recent measurement is reused: the check itself takes memory and time.
-    if (!benchRef.current && memory && Date.now() - benchAt.current < 30_000) return memory;
-    if (!benchRef.current) {
-      setRunning(BENCH_KEY, 1);
-      benchRef.current = measureMemory().then((result) => {
-        setRunning(BENCH_KEY, null);
-        setMemory(result);
-        benchAt.current = Date.now();
-        benchRef.current = null;
-        return result;
-      });
+    if (benchRef.current) {
+      const result = await benchRef.current;
+      return covers(result, target) ? result : checkMemory(level);
     }
+    // A recent measurement is reused if it answers for this level.
+    const last = lastBench.current;
+    if (last && Date.now() - last.at < 30_000 && covers(last.result, target)) return last.result;
+    setRunning(BENCH_KEY, 1);
+    benchRef.current = measureMemory(target).then((result) => {
+      setRunning(BENCH_KEY, null);
+      setMemory(result);
+      lastBench.current = { result, at: Date.now() };
+      benchRef.current = null;
+      return result;
+    });
     return benchRef.current;
   }
 
@@ -423,11 +428,17 @@ export default function App() {
   const best = recommended(freeMB, avoid, deviceInfo);
   const chosen: Level = choice ?? best;
 
+  // False while the last check stopped short of what the chosen level needs.
+  const measured = !!memory && covers(memory, Math.min(memoryTargetMB(chosen), benchLimitMB()));
+  useEffect(() => {
+    if (memory && !measured && !busy) void checkMemory(chosen);
+  }, [chosen, memory, busy]);
+
   // On computers, load an already saved model as soon as a photo is chosen. Phones
   // wait for the button, and so does a computer that is short of memory.
   useEffect(() => {
     if (isPhone() || !file || busy || cutout || chosen === 3 || !saved[chosen] || chosen === avoid) return;
-    if (!memory || memory.megabytes < LEVELS[chosen].needMB * 1.5) return;
+    if (!memory || !measured || memory.megabytes < LEVELS[chosen].needMB * 1.5) return;
     freshRef.current = false;
     workerRef.current?.postMessage({ preload: true, tier: LEVELS[chosen].tier, threads: engineThreads(false) });
   }, [file, chosen, saved, memory, busy, cutout, avoid]);
@@ -445,7 +456,7 @@ export default function App() {
       // The size was already checked when the file was chosen, so it is not decoded again here.
       // Free memory changes, so it is measured again right before the model loads.
       setStatus("Checking free memory…");
-      const free = await checkMemory();
+      const free = await checkMemory(chosen);
       if (job !== jobRef.current) return;
       // Only Extra high can be refused; the others always run, at the user's own risk.
       let level = chosen;

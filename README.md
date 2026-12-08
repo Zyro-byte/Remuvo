@@ -324,3 +324,4 @@ Remuvo uses open-source AI models and tooling from the wider machine-learning an
 - `?keepModel=1` keeps the model loaded between photos on a phone (a trial setting).
 - Security headers live in `vercel.json`. If you edit the inline script in `public/heic/frame.html`, update its hash there (`npm test` checks it).
 - Browser tests (need Playwright): `node tests/browser/engine.mjs`, `node tests/browser/quality.mjs`.
+- The memory check on computers stops at twice what the chosen model needs (at least High's need), never above the previous limits. Phones are still estimated without taking memory.

@@ -18,10 +18,11 @@ export function benchLimitMB() {
 /** Phones don't report free memory, and taking some to find out can itself crash the tab. */
 export const PHONE_ESTIMATE_MB = 400;
 
-export function measureMemory(): Promise<Memory> {
+/** Takes at most `targetMB`, and never more than this device's own limit. */
+export function measureMemory(targetMB = Infinity): Promise<Memory> {
   if (isPhone()) return Promise.resolve({ megabytes: PHONE_ESTIMATE_MB, limited: true, estimated: true });
   return new Promise((resolve) => {
-    const limitMB = benchLimitMB();
+    const limitMB = Math.min(benchLimitMB(), targetMB);
     let worker: Worker | null = null;
     const finish = (result: Memory) => {
       clearTimeout(timer);
