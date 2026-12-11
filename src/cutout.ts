@@ -1,7 +1,14 @@
 import { cleanEdgeColour, snapToEdges, solidAlpha, tidyAlpha } from "./refine";
 
-// Edge snapping runs at this size to keep memory use low.
-const SNAP_SIDE = 1536;
+// Guided edge refinement uses more memory at higher resolution. Only high-RAM
+// devices opt into 2048px; unknown/low-memory devices keep the 1536px ceiling.
+export function edgeRefinementSide(deviceMemory?: number) {
+  return typeof deviceMemory === "number" && deviceMemory >= 8 ? 2048 : 1536;
+}
+const deviceMemory = typeof navigator === "undefined"
+  ? undefined
+  : (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+const SNAP_SIDE = edgeRefinementSide(deviceMemory);
 
 export type MaskOptions = { strength: number; solid: boolean; sharpen: boolean; tidy: boolean };
 export type Point = { x: number; y: number };

@@ -40,7 +40,10 @@ globalThis.OffscreenCanvas = class {
 };
 await importText(code);
 const send = (data) => self.onmessage({ data });
-const run = (tier) => new Promise((resolve) => { finished = resolve; send({ file: {}, tier, max: false }); });
+const run = (tier, release = false) => new Promise((resolve) => {
+  finished = resolve;
+  send({ file: {}, tier, max: false, release });
+});
 
 test("a run during a preload waits for it and loads once", async () => {
   send({ preload: true, tier: 1 });
@@ -71,4 +74,32 @@ test("a failed preload is silent and the run loads again", async () => {
   assert.equal(done.type, "done");
   assert.equal(done.cold, true);
   assert.ok(!messages.some((m) => m.type === "error" || m.type === "max-failed"));
+});
+
+
+test("uses WASM when the WebGPU adapter is below the storage-buffer minimum", async () => {
+  await run(1, true);
+  self.navigator.gpu = {
+    requestAdapter: async () => ({
+      features: { has: (name) => name === "shader-f16" },
+      limits: { maxStorageBuffersPerShaderStage: 7 }
+    })
+  };
+  const done = await run(0, true);
+  assert.equal(done.type, "done");
+  assert.equal(done.tier, 1);
+  assert.equal(done.device, "wasm");
+});
+
+test("uses WebGPU when f16 and the required storage-buffer limit are available", async () => {
+  self.navigator.gpu = {
+    requestAdapter: async () => ({
+      features: { has: (name) => name === "shader-f16" },
+      limits: { maxStorageBuffersPerShaderStage: 8 }
+    })
+  };
+  const done = await run(0, true);
+  assert.equal(done.type, "done");
+  assert.equal(done.tier, 0);
+  assert.equal(done.device, "webgpu");
 });

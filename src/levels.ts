@@ -4,7 +4,7 @@ export type Level = 0 | 1 | 2 | 3;
 export const LEVELS = [
   // tier: which model the worker loads. needMB: free memory the model wants to run comfortably.
   { name: "Low", id: "onnx-community/ormbg-ONNX", tier: 2, max: false, needMB: 150, seconds: 8, download: "44 MB", gpu: false },
-  { name: "Medium", id: "studioludens/birefnet-lite-512", tier: 1, max: false, needMB: 450, seconds: 20, download: "94 MB", gpu: false },
+  { name: "Medium", id: "h143N/birefnet-lite-512-chunked", tier: 1, max: false, needMB: 850, seconds: 20, download: "96 MB", gpu: false },
   { name: "High", id: "wonfy/BiRefNet_lite-ONNX-webgpu", tier: 0, max: false, needMB: 650, seconds: 10, download: "123 MB", gpu: true },
   { name: "Extra high", id: "wonfy/BiRefNet-ONNX-webgpu", tier: 0, max: true, needMB: 1500, seconds: 25, download: "520 MB", gpu: true }
 ] as const;
@@ -15,6 +15,11 @@ export function levelOfTier(tier: 0 | 1 | 2): Level {
 }
 
 export type Device = { phone: boolean; gpu: boolean };
+
+/** Resolve a manual choice or calculate the automatic tier from the latest memory result. */
+export function resolveLevel(choice: Level | null, freeMB: number, avoid: number | null, device: Device): Level {
+  return choice ?? recommended(freeMB, avoid, device);
+}
 
 /**
  * Why a level can't be used at all, or "". Only Extra high is ever locked: it needs a

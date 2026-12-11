@@ -5,7 +5,7 @@ import { record, timed, type Timings } from "./timing";
 import Editor, { DEFAULT_EDITS, type Edits } from "./Editor";
 import type { Tier } from "./remove.worker";
 import { measureMemory, type Memory } from "./bench";
-import { LEVELS, estimateSeconds, levelOfTier, recommended, savedModels, warning, whyNot, type Level } from "./levels";
+import { LEVELS, estimateSeconds, levelOfTier, recommended, resolveLevel, savedModels, warning, whyNot, type Level } from "./levels";
 import { ACCEPT, loadImage } from "./loadImage";
 const appIcon = new URL("./assets/remuvo-app-icon.png", import.meta.url).href;
 
@@ -47,8 +47,19 @@ function isPhone() {
 // High and Extra high need 16-bit GPU maths, which not every WebGPU device has.
 async function hasGpu() {
   try {
-    const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<{ features: { has(name: string): boolean } } | null> } }).gpu;
-    return Boolean((await gpu?.requestAdapter())?.features.has("shader-f16"));
+    const gpu = (navigator as unknown as {
+      gpu?: {
+        requestAdapter(): Promise<{
+          features: { has(name: string): boolean };
+          limits: { maxStorageBuffersPerShaderStage: number };
+        } | null>;
+      };
+    }).gpu;
+    const adapter = await gpu?.requestAdapter();
+    // Remuvo's 1024px WebGPU graph needs f16 and at least the WebGPU minimum
+    // of eight storage buffers per shader stage.
+    return Boolean(adapter?.features.has("shader-f16")
+      && adapter.limits.maxStorageBuffersPerShaderStage >= 8);
   } catch { return false; }
 }
 
@@ -130,7 +141,8 @@ export default function App() {
   const requestedRef = useRef<Level>(0);
   const benchRef = useRef<Promise<Memory> | null>(null);
   const benchAt = useRef(0);
-  // True while the worker has not been given a photo yet, so there is nothing to release.
+  const gpuCheckRef = useRef<Promise<boolean> | null>(null);
+  // True until this worker has been asked to preload or process a photo.
   const freshRef = useRef(true);
   const startedAt = useRef(0);
   const [usedLevel, setUsedLevel] = useState<Level>(0);
@@ -247,11 +259,10 @@ export default function App() {
     workerRef.current?.terminate();
     startWorker();
   }
-  // Frees a used worker, but never starts a second one on top of a fresh one.
+  // Release the model before Tap Add, which needs its own memory budget.
   function releaseWorker() {
     if (!freshRef.current) restartWorker();
   }
-
   function fail(message: string, nextStatus: string) {
     setError(message);
     setBusy(false);
@@ -311,7 +322,8 @@ export default function App() {
     colours?.addEventListener?.("change", rescheme);
     const themeWatch = new MutationObserver(rescheme);
     themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    void hasGpu().then(setGpu);
+    gpuCheckRef.current = hasGpu();
+    void gpuCheckRef.current.then(setGpu);
     void savedModels().then(setSaved);
     void checkMemory();
     window.addEventListener("dragover", blockDrop);
@@ -358,8 +370,6 @@ export default function App() {
       setStatus(`Done · ${message.width.toLocaleString()} × ${message.height.toLocaleString()}`);
       setProgress(100);
       setBusy(false);
-      // A phone gets all the model's memory back; the saved model loads again next time.
-      if (isPhone()) releaseWorker();
     } catch (cause) {
       if (job !== jobRef.current) return;
       setRunning(RUNNING_KEY, null);
@@ -442,13 +452,21 @@ export default function App() {
       const free = await checkMemory();
       if (job !== jobRef.current) return;
       // Only Extra high can be refused; the others always run, at the user's own risk.
-      let level = chosen;
-      if (level === 3 && whyNot(3, readNumber(CAP_KEY) === 2 ? 2 : 3, deviceInfo)) level = 2;
-      if (level !== chosen) setMaxNote("Extra high isn't available right now, so High was used.");
+      // Re-evaluate the automatic tier with the memory result we just awaited.
+      // Keep an explicit user choice, even when it is below the recommendation.
+      const supportsGpu = gpuCheckRef.current ? await gpuCheckRef.current : gpu;
+      const currentDeviceInfo = { phone: isPhone(), gpu: supportsGpu };
+      let level = resolveLevel(choice, free.megabytes, avoid, currentDeviceInfo);
+      if (level === 3 && whyNot(3, readNumber(CAP_KEY) === 2 ? 2 : 3, currentDeviceInfo)) level = 2;
+      if (choice === 3 && level !== 3) setMaxNote("Extra high isn't available right now, so High was used.");
       requestedRef.current = level;
-      // With little memory, the model is unloaded after each photo so the page keeps what it needs.
+      // Unload after each run when memory is tight or the phone's RAM is unknown/small.
+      // Higher-RAM phones can keep the model warm to speed up the next photo.
+      const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+      const release = (isPhone() && (deviceMemory === undefined || deviceMemory <= 4))
+        || free.megabytes < LEVELS[level].needMB * 1.5;
       freshRef.current = false;
-      workerRef.current.postMessage({ file, tier: LEVELS[level].tier, max: LEVELS[level].max, release: free.megabytes < LEVELS[level].needMB * 1.5 });
+      workerRef.current.postMessage({ file, tier: LEVELS[level].tier, max: LEVELS[level].max, release });
       setStatus(`Starting the AI model… about ${estimateSeconds(level, free.megabytes)} s${isPhone() ? ". Keep this tab open and in front." : ""}`);
     } catch (cause) {
       if (job !== jobRef.current) return;
