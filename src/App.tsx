@@ -452,9 +452,8 @@ export default function App() {
       if (level === 3 && whyNot(3, readNumber(CAP_KEY) === 2 ? 2 : 3, currentDeviceInfo)) level = 2;
       if (choice === 3 && level !== 3) setMaxNote("Extra high isn't available right now, so High was used.");
       requestedRef.current = level;
-      // With little memory, the model is unloaded after each photo so the page keeps what it needs.
-        // Keep a warm model only when the browser exposes a comfortably large RAM class.
-      // iOS and low/unknown-memory phones still unload it after each image for safety.
+      // Unload after each run when memory is tight or the phone's RAM is unknown/small.
+      // Higher-RAM phones can keep the model warm to speed up the next photo.
       const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
       const release = (isPhone() && (deviceMemory === undefined || deviceMemory <= 4))
         || free.megabytes < LEVELS[level].needMB * 1.5;
