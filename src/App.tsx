@@ -450,7 +450,7 @@ export default function App() {
       const currentDeviceInfo = { phone: isPhone(), gpu: supportsGpu };
       let level = resolveLevel(choice, free.megabytes, avoid, currentDeviceInfo);
       if (level === 3 && whyNot(3, readNumber(CAP_KEY) === 2 ? 2 : 3, currentDeviceInfo)) level = 2;
-      if (level !== chosen) setMaxNote("Extra high isn't available right now, so High was used.");
+      if (choice === 3 && level !== 3) setMaxNote("Extra high isn't available right now, so High was used.");
       requestedRef.current = level;
       // With little memory, the model is unloaded after each photo so the page keeps what it needs.
         // Keep a warm model only when the browser exposes a comfortably large RAM class.
