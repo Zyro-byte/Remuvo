@@ -16,6 +16,11 @@ export function levelOfTier(tier: 0 | 1 | 2): Level {
 
 export type Device = { phone: boolean; gpu: boolean };
 
+/** Resolve a manual choice or calculate the automatic tier from the latest memory result. */
+export function resolveLevel(choice: Level | null, freeMB: number, avoid: number | null, device: Device): Level {
+  return choice ?? recommended(freeMB, avoid, device);
+}
+
 /**
  * Why a level can't be used at all, or "". Only Extra high is ever locked: it needs a
  * capable computer. Low, Medium and High can always be chosen, with a warning if needed.
