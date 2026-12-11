@@ -9,15 +9,17 @@ env.useWasmCache = true;
 // 0: BiRefNet Lite 1024 (GPU only)  1: BiRefNet Lite 512  2: ormbg (smallest)
 export type Tier = 0 | 1 | 2;
 const MODELS = [
-  { id: "wonfy/BiRefNet_lite-ONNX-webgpu", revision: "main" },
-  // Third-party MIT export, pinned so it cannot change under us.
-  { id: "studioludens/birefnet-lite-512", revision: "4a3c40c36c94093cc1e724d9ea428b8fa4b57dc7" },
+  // Pin every model to a verified Hub commit so upstream uploads cannot change app behavior.
+  { id: "wonfy/BiRefNet_lite-ONNX-webgpu", revision: "c40eaa22fb1af9edcf75c7b79d25ed8a8e901140" },
+  // Same BiRefNet Lite 512 weights and masks, with chunked deformable convolutions
+  // to reduce measured CPU peak memory from ~3.3 GB to ~600–730 MB.
+  { id: "h143N/birefnet-lite-512-chunked", revision: "d0b0c299a1d10b0a57b04d0f1f6088d5c0d6ebf2" },
   // Pinned so a later upload to the model page cannot change what people get.
   { id: "onnx-community/ormbg-ONNX", revision: "034e2d884afbab897e10e78fc5bb566b29533fd6" }
 ] as const;
 const MAX_INPUT_SIDE = 1536;
 // Optional full BiRefNet for computers with a capable GPU (MIT, about 520 MB).
-const MAX_MODEL = "wonfy/BiRefNet-ONNX-webgpu";
+const MAX_MODEL = { id: "wonfy/BiRefNet-ONNX-webgpu", revision: "041c6b25157431ac09634955246726ea2614fd0f" };
 
 type Device = "webgpu" | "wasm";
 type Runtime = { tier: Tier; device: Device; model: any; processor: any };
@@ -119,10 +121,10 @@ async function load(tier: Tier): Promise<Runtime> {
 
 async function loadMax(): Promise<Runtime> {
   if (!(await canUseWebGpu())) throw new Error("This model needs a GPU.");
-  saved = await isSaved(MAX_MODEL);
+  saved = await isSaved(MAX_MODEL.id);
   const [model, processor] = await Promise.all([
-    AutoModel.from_pretrained(MAX_MODEL, { device: "webgpu", dtype: "fp32", model_file_name: "model_fp16", progress_callback } as any),
-    AutoProcessor.from_pretrained(MAX_MODEL, { progress_callback } as any)
+    AutoModel.from_pretrained(MAX_MODEL.id, { revision: MAX_MODEL.revision, device: "webgpu", dtype: "fp32", model_file_name: "model_fp16", progress_callback } as any),
+    AutoProcessor.from_pretrained(MAX_MODEL.id, { revision: MAX_MODEL.revision, progress_callback } as any)
   ]);
   // Same inputs and outputs as tier 0.
   return { tier: 0, device: "webgpu", model, processor };
