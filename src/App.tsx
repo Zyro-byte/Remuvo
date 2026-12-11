@@ -142,8 +142,6 @@ export default function App() {
   const benchRef = useRef<Promise<Memory> | null>(null);
   const benchAt = useRef(0);
   const gpuCheckRef = useRef<Promise<boolean> | null>(null);
-  // True while the worker has not been given a photo yet, so there is nothing to release.
-  const freshRef = useRef(true);
   const startedAt = useRef(0);
   const [usedLevel, setUsedLevel] = useState<Level>(0);
   const [maxNote, setMaxNote] = useState("");
@@ -168,7 +166,6 @@ export default function App() {
   const [scheme, setScheme] = useState<"light" | "dark">(() => currentScheme());
 
   function startWorker() {
-    freshRef.current = true;
     const worker = new Worker(new URL("./remove.worker.ts", import.meta.url), { type: "module" });
     workerRef.current = worker;
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
@@ -428,7 +425,6 @@ export default function App() {
   useEffect(() => {
     if (isPhone() || !file || busy || cutout || chosen === 3 || !saved[chosen] || chosen === avoid) return;
     if (!memory || memory.megabytes < LEVELS[chosen].needMB * 1.5) return;
-    freshRef.current = false;
     workerRef.current?.postMessage({ preload: true, tier: LEVELS[chosen].tier });
   }, [file, chosen, saved, memory, busy, cutout, avoid]);
 
@@ -457,8 +453,12 @@ export default function App() {
       if (level !== chosen) setMaxNote("Extra high isn't available right now, so High was used.");
       requestedRef.current = level;
       // With little memory, the model is unloaded after each photo so the page keeps what it needs.
-      freshRef.current = false;
-      workerRef.current.postMessage({ file, tier: LEVELS[level].tier, max: LEVELS[level].max, release: free.megabytes < LEVELS[level].needMB * 1.5 });
+        // Keep a warm model only when the browser exposes a comfortably large RAM class.
+      // iOS and low/unknown-memory phones still unload it after each image for safety.
+      const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+      const release = (isPhone() && (deviceMemory === undefined || deviceMemory <= 4))
+        || free.megabytes < LEVELS[level].needMB * 1.5;
+      workerRef.current.postMessage({ file, tier: LEVELS[level].tier, max: LEVELS[level].max, release });
       setStatus(`Starting the AI model… about ${estimateSeconds(level, free.megabytes)} s${isPhone() ? ". Keep this tab open and in front." : ""}`);
     } catch (cause) {
       if (job !== jobRef.current) return;
