@@ -71,10 +71,18 @@ function progress_callback(event: { status?: string; progress?: number }) {
 async function canUseWebGpu(): Promise<boolean> {
   try {
     const gpu = (self.navigator as unknown as {
-      gpu?: { requestAdapter(): Promise<{ features: { has(name: string): boolean } } | null> };
+      gpu?: {
+        requestAdapter(): Promise<{
+          features: { has(name: string): boolean };
+          limits: { maxStorageBuffersPerShaderStage: number };
+        } | null>;
+      };
     }).gpu;
     const adapter = await gpu?.requestAdapter();
-    return Boolean(adapter?.features.has("shader-f16"));
+    // The rewritten BiRefNet graphs use at most seven storage buffers per node;
+    // WebGPU guarantees at least eight. Avoid attempting an incompatible adapter.
+    return Boolean(adapter?.features.has("shader-f16")
+      && adapter.limits.maxStorageBuffersPerShaderStage >= 8);
   } catch {
     return false;
   }
