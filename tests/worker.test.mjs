@@ -85,8 +85,9 @@ test("uses WASM when the WebGPU adapter is below the storage-buffer minimum", as
       limits: { maxStorageBuffersPerShaderStage: 7 }
     })
   };
-  const done = await run(1, true);
+  const done = await run(0, true);
   assert.equal(done.type, "done");
+  assert.equal(done.tier, 1);
   assert.equal(done.device, "wasm");
 });
 
@@ -97,7 +98,8 @@ test("uses WebGPU when f16 and the required storage-buffer limit are available",
       limits: { maxStorageBuffersPerShaderStage: 8 }
     })
   };
-  const done = await run(1, true);
+  const done = await run(0, true);
   assert.equal(done.type, "done");
+  assert.equal(done.tier, 0);
   assert.equal(done.device, "webgpu");
 });
