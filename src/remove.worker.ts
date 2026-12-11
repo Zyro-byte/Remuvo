@@ -6,7 +6,7 @@ env.allowLocalModels = false;
 env.useBrowserCache = true;
 env.useWasmCache = true;
 // Optional Vercel Blob/CDN mirror; Hugging Face remains the automatic fallback.
-configureModelDelivery(env, import.meta.env.VITE_MODEL_CDN_BASE_URL);
+configureModelDelivery(env, import.meta.env?.VITE_MODEL_CDN_BASE_URL);
 
 // Tiers, best first. A device moves down only when the one above fails on it.
 // 0: BiRefNet Lite 1024 (GPU only)  1: BiRefNet Lite 512  2: ormbg (smallest)
