@@ -113,7 +113,7 @@ Some formats are converted to PNG by the browser before processing. Format suppo
 
 The AI runs in a dedicated Web Worker so model processing does not have to run directly on the page's main thread.
 
-Model files are fetched from Hugging Face when first needed. The browser can cache them for later use.
+Model files are fetched from Hugging Face when first needed by default. You can optionally configure a public Vercel Blob CDN mirror; the browser still caches downloaded model files for later use.
 
 ## Compatibility
 
@@ -197,6 +197,26 @@ Remuvo uses multiple model tiers so it can adapt to different devices and proces
 | [BiRefNet Lite 512 (chunked)](https://huggingface.co/h143N/birefnet-lite-512-chunked) | General-purpose fallback with lower CPU peak memory; budget about 850 MB |
 | [ORMBG ONNX](https://huggingface.co/onnx-community/ormbg-ONNX) | Low level (smallest model) |
 | [BiRefNet full](https://huggingface.co/wonfy/BiRefNet-ONNX-webgpu) (MIT) | Extra high level on computers with WebGPU, about 520 MB |
+
+
+### Optional Vercel CDN model mirror
+
+The production app shell (HTML, hashed JavaScript/CSS, fonts, and icons) is served as Vercel static assets. Hashed build assets receive long-lived immutable cache headers; the HTML entry point and service worker revalidate so new deployments can roll out cleanly.
+
+Model downloads can optionally use a public Vercel Blob store in front of the browser. This is a static-file delivery path only: images are still processed locally, and no image-processing Function or upload endpoint is introduced.
+
+To enable the mirror:
+
+1. Create a **public** Vercel Blob store and upload the complete files for each pinned model revision.
+2. Preserve this object-key layout exactly: `models/<model-id>/resolve/<revision>/<file-path>`. For example, a file in the `wonfy/BiRefNet_lite-ONNX-webgpu` repository must live under `models/wonfy/BiRefNet_lite-ONNX-webgpu/resolve/c40eaa22fb1af9edcf75c7b79d25ed8a8e901140/`.
+3. Configure `VITE_MODEL_CDN_BASE_URL` to the public Blob store base URL (or its configured custom domain), with no query string or hash.
+4. Redeploy the Vite app.
+
+The mirror must include **all** files requested by Transformers.js for the pinned revision, not just the ONNX weights: model/config files, processor metadata, tokenizer files where present, and every ONNX shard. Keep the revision directory immutable once published. The CDN URL is tried first; missing files, non-success responses, and network errors fall back to the same pinned file on Hugging Face. An aborted request is not retried.
+
+If the variable is unset, Remuvo behaves exactly as before and loads from Hugging Face. Browser Cache API caching remains enabled, so a model already saved on the device does not need to be downloaded again. Do not put a Blob write token or any private credential in a `VITE_*` variable; Vite exposes those values to every visitor.
+
+The repository change only adds the optional runtime integration and deployment headers. It does not create a Blob store, upload model weights, or change Vercel project settings. Blob storage and transfer are usage-billed, so enable them only after checking the current Vercel plan and expected download traffic.
 
 ### Model selection
 
