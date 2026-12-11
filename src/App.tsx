@@ -142,6 +142,8 @@ export default function App() {
   const benchRef = useRef<Promise<Memory> | null>(null);
   const benchAt = useRef(0);
   const gpuCheckRef = useRef<Promise<boolean> | null>(null);
+  // True until this worker has been asked to preload or process a photo.
+  const freshRef = useRef(true);
   const startedAt = useRef(0);
   const [usedLevel, setUsedLevel] = useState<Level>(0);
   const [maxNote, setMaxNote] = useState("");
@@ -166,6 +168,7 @@ export default function App() {
   const [scheme, setScheme] = useState<"light" | "dark">(() => currentScheme());
 
   function startWorker() {
+    freshRef.current = true;
     const worker = new Worker(new URL("./remove.worker.ts", import.meta.url), { type: "module" });
     workerRef.current = worker;
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
@@ -255,6 +258,10 @@ export default function App() {
   function restartWorker() {
     workerRef.current?.terminate();
     startWorker();
+  }
+  // Release the model before Tap Add, which needs its own memory budget.
+  function releaseWorker() {
+    if (!freshRef.current) restartWorker();
   }
   function fail(message: string, nextStatus: string) {
     setError(message);
@@ -425,6 +432,7 @@ export default function App() {
   useEffect(() => {
     if (isPhone() || !file || busy || cutout || chosen === 3 || !saved[chosen] || chosen === avoid) return;
     if (!memory || memory.megabytes < LEVELS[chosen].needMB * 1.5) return;
+    freshRef.current = false;
     workerRef.current?.postMessage({ preload: true, tier: LEVELS[chosen].tier });
   }, [file, chosen, saved, memory, busy, cutout, avoid]);
 
@@ -457,6 +465,7 @@ export default function App() {
       const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
       const release = (isPhone() && (deviceMemory === undefined || deviceMemory <= 4))
         || free.megabytes < LEVELS[level].needMB * 1.5;
+      freshRef.current = false;
       workerRef.current.postMessage({ file, tier: LEVELS[level].tier, max: LEVELS[level].max, release });
       setStatus(`Starting the AI model… about ${estimateSeconds(level, free.megabytes)} s${isPhone() ? ". Keep this tab open and in front." : ""}`);
     } catch (cause) {
