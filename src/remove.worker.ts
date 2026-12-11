@@ -36,9 +36,6 @@ type WorkerOutput =
   | { type: "error"; message: string };
 
 let runtime: Runtime | null = null;
-// Set when the medium model fails on the GPU, so it gets one more try on the CPU.
-let gpuBroken = false;
-
 // True while preloading, so the page is not told about a run that has not started.
 let quiet = false;
 // When the last file of a loading model arrived: splits download (or cache read) from start-up.
@@ -93,7 +90,9 @@ async function canUseWebGpu(): Promise<boolean> {
 async function load(tier: Tier): Promise<Runtime> {
   const { id, revision } = MODELS[tier];
   saved = await isSaved(id);
-  const gpu = tier < 2 && !gpuBroken && (await canUseWebGpu());
+  // Only the 1024px tier uses the WebGPU-specific graph. The 512px
+  // chunked fallback is kept on WASM until its GPU compatibility is verified.
+  const gpu = tier === 0 && (await canUseWebGpu());
   if (tier === 0 && !gpu) throw new Error("This model needs a GPU.");
   const device: Device = gpu ? "webgpu" : "wasm";
   // Trade a little speed for a lower memory peak on the CPU.
@@ -289,13 +288,7 @@ async function run({ file, max, release, tier: wanted }: Extract<WorkerInput, { 
         console.warn(`Model tier ${tier} failed; trying a smaller one.`, error);
         await runtime?.model.dispose?.().catch(() => {});
         // Also covers a failure while loading, when no runtime exists yet.
-        const retryOnCpu = tier === 1 && !gpuBroken && (await canUseWebGpu());
         runtime = null;
-        if (retryOnCpu) {
-          gpuBroken = true;
-          report("GPU processing failed. Trying on the CPU…");
-          continue;
-        }
         tier = (tier + 1) as Tier;
         report("Switching to a smaller model…");
       }
