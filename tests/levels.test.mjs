@@ -6,7 +6,11 @@ const code = await bundle("src/levels.ts");
 const { resolveLevel } = await importText(code);
 
 test("automatic tier uses the latest free-memory result", () => {
-  assert.equal(resolveLevel(null, 500, null, { phone: false, gpu: false }), 1);
+  assert.equal(resolveLevel(null, 500, null, { phone: false, gpu: false }), 0);
+});
+
+test("automatic tier selects the chunked Medium model when its memory budget is met", () => {
+  assert.equal(resolveLevel(null, 900, null, { phone: false, gpu: false }), 1);
 });
 
 test("automatic tier stays on Low when the latest estimate is below Medium's budget", () => {
