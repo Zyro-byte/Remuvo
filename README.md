@@ -194,7 +194,7 @@ Remuvo uses multiple model tiers so it can adapt to different devices and proces
 | Model | Role |
 |:---|:---|
 | [BiRefNet Lite WebGPU](https://huggingface.co/wonfy/BiRefNet_lite-ONNX-webgpu) | Preferred larger model for supported WebGPU devices |
-| [BiRefNet Lite 512](https://huggingface.co/studioludens/birefnet-lite-512) | Smaller BiRefNet fallback |
+| [BiRefNet Lite 512 (chunked)](https://huggingface.co/h143N/birefnet-lite-512-chunked) | General-purpose fallback with lower CPU peak memory; budget about 850 MB |
 | [ORMBG ONNX](https://huggingface.co/onnx-community/ormbg-ONNX) | Low level (smallest model) |
 | [BiRefNet full](https://huggingface.co/wonfy/BiRefNet-ONNX-webgpu) (MIT) | Extra high level on computers with WebGPU, about 520 MB |
 
@@ -203,6 +203,10 @@ Remuvo uses multiple model tiers so it can adapt to different devices and proces
 Remuvo starts with a model tier based on device information and available GPU support.
 
 If a model cannot be loaded or processing fails, Remuvo can move to a smaller tier. This helps devices with limited memory complete processing instead of always attempting to run the largest model.
+
+The 512px fallback uses a chunked BiRefNet Lite export. It keeps the upstream model's weights and mask output, while reducing the model card's measured CPU peak memory from about 3.3 GB to roughly 600–730 MB. Remuvo budgets 850 MB for this tier; the Low ORMBG model remains the fallback for devices that cannot safely run it.
+
+Model revisions are pinned to exact Hugging Face commits so an upstream update cannot silently change inference behavior. Optional guided edge refinement uses a 2048px working image only on devices reporting at least 8 GB of device memory; other or unknown devices retain the 1536px cap. It remains an opt-in editor setting because it uses extra CPU and memory.
 
 The model files are not included in the Git repository. They are downloaded when required and stored using the browser's caching support.
 
