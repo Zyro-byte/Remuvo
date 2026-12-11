@@ -1,5 +1,5 @@
 // Keeps the app itself available offline. The AI models have their own cache.
-const CACHE = "remuvo-shell-v1";
+const CACHE = "remuvo-shell-v2";
 const LIMIT = 60;
 
 const isShell = (url) =>
@@ -15,7 +15,11 @@ async function save(request, response) {
 }
 
 self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener("activate", (event) => event.waitUntil((async () => {
+  const names = await caches.keys();
+  await Promise.all(names.filter((name) => name.startsWith("remuvo-shell-") && name !== CACHE).map((name) => caches.delete(name)));
+  await self.clients.claim();
+})()));
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
