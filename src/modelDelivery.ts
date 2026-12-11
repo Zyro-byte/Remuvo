@@ -1,9 +1,11 @@
 const HUGGING_FACE_HOST = "https://huggingface.co";
 
+type FetchLike = (input: string | URL, init?: any) => Promise<any>;
+
 type ModelEnvironment = {
   remoteHost: string;
   remotePathTemplate: string;
-  fetch?: typeof fetch;
+  fetch?: FetchLike;
 };
 
 /**
@@ -14,7 +16,7 @@ type ModelEnvironment = {
 export function configureModelDelivery(
   environment: ModelEnvironment,
   configuredBaseUrl: string | undefined,
-  fetchImpl: typeof fetch = globalThis.fetch
+  fetchImpl: FetchLike = globalThis.fetch
 ): boolean {
   const value = configuredBaseUrl?.trim();
   if (!value) return false;
@@ -43,8 +45,7 @@ export function configureModelDelivery(
   environment.fetch = async (input, init) => {
     let requestUrl: URL;
     try {
-      const rawUrl = typeof input === "string" || input instanceof URL ? input : input.url;
-      requestUrl = new URL(rawUrl);
+      requestUrl = new URL(input);
     } catch {
       return fetchImpl(input, init);
     }
