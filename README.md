@@ -208,7 +208,7 @@ Model downloads can optionally use a public Vercel Blob store in front of the br
 To enable the mirror:
 
 1. Create a **public** Vercel Blob store and upload the complete files for each pinned model revision.
-2. Preserve this object-key layout exactly: `models/<model-id>/resolve/<revision>/<file-path>`. For example, a file in the `wonfy/BiRefNet_lite-ONNX-webgpu` repository must live under `models/wonfy/BiRefNet_lite-ONNX-webgpu/resolve/c40eaa22fb1af9edcf75c7b79d25ed8a8e901140/`.
+2. Preserve this object-key layout exactly: `models/<model-id>/resolve/<revision>/<file-path>`. Upload with Vercel Blob's `addRandomSuffix: false` so filenames remain unchanged. For example, a file in the `wonfy/BiRefNet_lite-ONNX-webgpu` repository must live under `models/wonfy/BiRefNet_lite-ONNX-webgpu/resolve/c40eaa22fb1af9edcf75c7b79d25ed8a8e901140/`.
 3. Configure `VITE_MODEL_CDN_BASE_URL` to the public Blob store base URL (or its configured custom domain), with no query string or hash.
 4. Redeploy the Vite app.
 
@@ -216,7 +216,7 @@ The mirror must include **all** files requested by Transformers.js for the pinne
 
 If the variable is unset, Remuvo behaves exactly as before and loads from Hugging Face. Browser Cache API caching remains enabled, so a model already saved on the device does not need to be downloaded again. Do not put a Blob write token or any private credential in a `VITE_*` variable; Vite exposes those values to every visitor.
 
-The repository change only adds the optional runtime integration and deployment headers. It does not create a Blob store, upload model weights, or change Vercel project settings. Blob storage and transfer are usage-billed, so enable them only after checking the current Vercel plan and expected download traffic.
+Vercel Blob's CDN cache is limited to individual files up to 512 MB. Check the actual ONNX shard sizes before mirroring the Extra high tier; if any single file exceeds that limit, split it into supported shards before upload or leave that tier on Hugging Face. The repository change only adds the optional runtime integration and deployment headers. It does not create a Blob store, upload model weights, or change Vercel project settings. Blob storage and transfer are usage-billed, so enable them only after checking the current Vercel plan and expected download traffic.
 
 ### Model selection
 
