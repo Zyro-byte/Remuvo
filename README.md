@@ -204,7 +204,7 @@ Remuvo starts with a model tier based on device information and available GPU su
 
 If a model cannot be loaded or processing fails, Remuvo can move to a smaller tier. This helps devices with limited memory complete processing instead of always attempting to run the largest model.
 
-The 512px fallback uses a chunked BiRefNet Lite export. It keeps the upstream model's weights and mask output, while reducing the model card's measured CPU peak memory from about 3.3 GB to roughly 600–730 MB. Remuvo budgets 850 MB for this tier; the Low ORMBG model remains the fallback for devices that cannot safely run it.
+The 512px fallback uses a chunked BiRefNet Lite export. It keeps the upstream model's weights and mask output, while reducing the model card's measured CPU peak memory from about 3.3 GB to roughly 600–730 MB. Remuvo budgets 850 MB for this tier and runs it through WASM until its WebGPU compatibility is verified; the Low ORMBG model remains the fallback for devices that cannot safely run it.
 
 Model revisions are pinned to exact Hugging Face commits so an upstream update cannot silently change inference behavior. Optional guided edge refinement uses a 2048px working image only on devices reporting at least 8 GB of device memory; other or unknown devices retain the 1536px cap. It remains an opt-in editor setting because it uses extra CPU and memory.
 
